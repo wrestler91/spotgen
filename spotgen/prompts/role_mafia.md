@@ -16,4 +16,4 @@ $compass
 - `nominate`, `vote` — номер живого места или null; `stance` — список {tag: accuses|defends, seat}.
 - Приватные действия (`privateAction`: shoot, check, claim) видишь только ты; на стол они не попадают.
 
-$view
+$references$view

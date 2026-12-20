@@ -11,6 +11,7 @@ from .knowledge import Knowledge, sandbox
 from .llm import LlmClient, LlmRequest
 from .llm_schemas import role_schema
 from .projection import allowed_fields, entry_issues
+from .references import reading_issues, reading_schema
 from .timeline import living
 from .world import World, role_at
 
@@ -74,21 +75,24 @@ def _horizon_text(world: World, seats: tuple[int, ...]) -> str:
 def _run_one(world: World, role: str, client: LlmClient, knowledge: Knowledge) -> RoleDecision:
     seats = requested_seats(world, role)
     view = seal(role, views.role_view(world, role), world)
+    own = knowledge.references_for(role)
     user = prompts.render(
         f"role_{role}",
         common=prompts.common_block(knowledge.rules_core),
         norms=prompts.norms_block(),
         compass=knowledge.compass[role],
+        references=prompts.references_block(knowledge.references_index(role), world.topic),
         seats=", ".join(map(str, seats)),
         horizon=_horizon_text(world, seats),
         view=prompts.data_block("view", view),
     )
-    with sandbox() as cwd:
+    check = _check(world, role)
+    with sandbox(own) as cwd:
         request = LlmRequest(
-            f"role-{role}", config.MODEL_ROLE, SYSTEM, user, role_schema(), cwd,
-            with_tools=True, knowledge_id=knowledge.knowledge_id,
+            f"role-{role}", config.MODEL_ROLE, SYSTEM, user, reading_schema(role_schema(), own), cwd,
+            with_tools=True, knowledge_id=knowledge.id_for(role),
         )
-        data = client.call(request, _check(world, role)).data
+        data = client.call(request, lambda d: reading_issues(d, own, world.topic) + check(d)).data
     per_seat = []
     for e in _dedupe(data["perSeat"]):
         if role == "peaceful" and (role_at(world, e["seat"]) != "peaceful" or e["seat"] == world.hero["seat"]):

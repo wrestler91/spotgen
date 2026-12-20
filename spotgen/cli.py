@@ -238,6 +238,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
     result = analyze(world, run, args.judge_samples, args.from_step, source.kind == "text")
     _print_analysis(result, run)
+    if not args.no_feedback:
+        _offer_feedback(run)
     return EXIT_OK
 
 
@@ -249,8 +251,42 @@ def _print_analysis(result, run) -> None:
         mark = " (выбор игрока)" if o["id"] == result.player.chosen else ""
         print(f"{g:<8} {o['action']} — {o['text']}{mark}\n         {c}")
     print("\nПринцип:", verdict.explanation.get("principle"))
+    for key, name in (("calculation", "Расчёт"), ("typicalMistake", "Типичная ошибка")):
+        if verdict.explanation.get(key):
+            print(f"{name}: {verdict.explanation[key]}")
     print(f"Сложность: {verdict.difficulty}; disagreement: {verdict.disagreement}", "; ".join(verdict.reasons))
     print(f"Вызовов: {len(result.client.stats)}; каталог запуска: {run.path}")
+
+
+def _offer_feedback(run, show: bool = False) -> bool:
+    """Отзыв автора после ответа агентов. False — эталон не сохранён."""
+    from .feedback import run_feedback
+
+    later = f"python3 -m spotgen feedback {run.path}"
+    if not _interactive():
+        print(f"Оценить ответ и сохранить эталон: {later}", file=sys.stderr)
+        return False
+    try:
+        path = run_feedback(run, input, show)
+    except (EOFError, KeyboardInterrupt):
+        print(f"\nОтзыв прерван. Вернуться к нему: {later}", file=sys.stderr)
+        return False
+    except SpotgenError:
+        print(f"Эталон не сохранён. Повторить: {later}", file=sys.stderr)
+        raise
+    print(f"Эталон сохранён: {path}" if path else f"Эталон не сохранён. Вернуться: {later}")
+    return path is not None
+
+
+def _cmd_feedback(args: argparse.Namespace) -> int:
+    from .llm import LlmClient
+    from .runlog import RunLog
+    from .selftest import ensure_selftest
+
+    run = RunLog.open(args.run_dir)
+    if _interactive():
+        ensure_selftest(LlmClient(40))
+    return EXIT_OK if _offer_feedback(run, show=True) else EXIT_NEED_INPUT
 
 
 def _cmd_generate(args: argparse.Namespace) -> int:
@@ -308,6 +344,10 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         flag = " [disagreement: " + "; ".join(result.analysis.verdict.reasons) + "]" if result.analysis.verdict.disagreement else ""
         print(f"Создан: {result.path}{flag}")
         print("Черновик требует ручного просмотра перед статусом review.")
+        if len(prepared) == 1 and not args.no_feedback:
+            _print_analysis(result.analysis, run)
+            print("Отзыв меняет только эталоны: созданный черновик спота останется как есть.")
+            _offer_feedback(run)
     return EXIT_ERROR if failed and code == EXIT_OK else code
 
 
@@ -343,7 +383,11 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--accept-warnings", action="store_true")
     an.add_argument("--normalizer-model", default=config.MODEL_NORMALIZER)
     an.add_argument("--resume", metavar="RUN_DIR")
+    an.add_argument("--no-feedback", action="store_true", help="не спрашивать оценку ответа")
     an.set_defaults(func=_cmd_analyze)
+    fb = sub.add_parser("feedback", help="оценить ответ агентов из каталога запуска и сохранить эталон")
+    fb.add_argument("run_dir", metavar="RUN_DIR")
+    fb.set_defaults(func=_cmd_feedback)
     gen = sub.add_parser("generate", help="создать черновик спота")
     gen.add_argument("inputs", nargs="+", metavar="INPUT")
     gen.add_argument("--role")
@@ -353,6 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--pause", type=int, default=0)
     gen.add_argument("--resume", metavar="RUN_DIR")
     gen.add_argument("--from", dest="from_step", choices=["player", "judge"])
+    gen.add_argument("--no-feedback", action="store_true", help="не спрашивать оценку ответа")
     gen.set_defaults(func=_cmd_generate)
     return parser
 

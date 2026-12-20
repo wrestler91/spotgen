@@ -18,7 +18,7 @@ $norms
 - `principle` — правило в одну строку; `calculation` — только если расчёт следует из данных стола; `typicalMistake` — почему привлекателен неверный вариант.
 - `difficulty`: 1 — очевидно, 2 — требует счёта или позиции, 3 — тонкий выбор.
 
-$view
+$references$view
 
 $projection
 

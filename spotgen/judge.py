@@ -13,10 +13,11 @@ from .errors import Issue, SpotgenError
 from .guard import seal
 from .llm import LlmClient, LlmRequest
 from .llm_schemas import JUDGE_SCHEMA
+from .references import reading_issues, reading_schema
 
 SYSTEM = "Ты — судья-эксперт по спортивной мафии. Отвечай строго по заданной схеме."
 VALID_SAMPLES = (1, 3, 5)
-LETTER_REF = re.compile(r"(?i)вариант\w*\s*[A-EА-Е1-5]\b")
+LETTER_REF = re.compile(r"(?i:вариант\w*)\s+[A-EА-Е1-5]\b")
 NEUTRAL_ID = re.compile(r"\bv[1-5]\b")
 
 
@@ -70,8 +71,12 @@ def _one_sample(sample, seed, label, view, projection, options, client, knowledg
             {"id": neutral[o["id"]], "action": o["action"], "text": o["text"]} for o in presented
         ],
     })
+    # Калибровка (world is None) сравнивает судью с автором, поэтому идёт без эталонов.
+    role = world.hero["role"] if world is not None else None
+    own = knowledge.references_for(role) if role else ()
     user = prompts.render(
         "judge",
+        references=prompts.references_block(knowledge.references_index(role), world.topic) if own else "",
         common=prompts.common_block(knowledge.rules_core),
         norms=prompts.norms_block(),
         view=prompts.data_block("view", seal("judge", {"view": payload.data["view"]}, world)),
@@ -82,11 +87,15 @@ def _one_sample(sample, seed, label, view, projection, options, client, knowledg
         ),
         options=prompts.data_block("options", seal("judge", {"options": payload.data["options"]}, world)),
     )
-    with kn.empty_dir() as cwd:
+    with kn.sandbox(own, with_book=False) as cwd:
         request = LlmRequest(
-            f"{label}-{sample}", config.MODEL_JUDGE, SYSTEM, user, JUDGE_SCHEMA, cwd
+            f"{label}-{sample}", config.MODEL_JUDGE, SYSTEM, user, reading_schema(JUDGE_SCHEMA, own), cwd,
+            with_tools=bool(own), knowledge_id=knowledge.id_for(role) if own else "",
         )
-        result = client.call(request, _check_answer(set(neutral.values())))
+        check = _check_answer(set(neutral.values()))
+        result = client.call(
+            request, lambda d: (reading_issues(d, own, world.topic) if own else ()) + check(d)
+        )
     back = {v: k for k, v in neutral.items()}
     data = result.data
     return JudgeAnswer(

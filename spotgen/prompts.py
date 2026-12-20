@@ -5,7 +5,11 @@ import json
 from string import Template
 
 from . import config
+from .errors import SpotgenError
 from .guard import SealedPayload
+
+
+MAX_STANDARDS_CHARS = 12000
 
 
 def render(name: str, **parts: str) -> str:
@@ -26,6 +30,32 @@ def common_block(rules_core: str) -> str:
     return render("common", rules_core=rules_core)
 
 
+def references_block(index: str, topic: str | None) -> str:
+    """Пустая строка, если эталонов для роли нет: промпт остаётся прежним."""
+    return render("references", index=index.strip(), topic=topic or "не указана") + "\n\n" if index else ""
+
+
+def standards_block() -> str:
+    """Негласные стандарты современной игры: все *.md из knowledge/standards/, кроме README."""
+    texts = [
+        p.read_text(encoding="utf-8").strip()
+        for p in sorted(config.STANDARDS_DIR.glob("*.md")) if p.name != "README.md"
+    ]
+    texts = [t for t in texts if t]
+    if not texts:
+        return ""
+    body = "\n\n".join(texts)
+    if len(body) > MAX_STANDARDS_CHARS:
+        raise SpotgenError.of(
+            "STANDARDS_TOO_LONG",
+            f"Стандартов {len(body)} знаков, лимит {MAX_STANDARDS_CHARS}: сократи файлы в {config.STANDARDS_DIR}",
+        )
+    return (
+        "\n\nНегласные стандарты современной игры. Они не записаны в официальных правилах, "
+        "но стол играет по ним: учитывай их, чтобы верно понимать контекст ситуации.\n\n" + body
+    )
+
+
 def norms_block() -> str:
     ruleset = json.loads(config.RULESET_FILE.read_text(encoding="utf-8"))
     comp = ruleset["composition"]
@@ -37,4 +67,4 @@ def norms_block() -> str:
         f"3 фола — потеря половины времени речи, {ruleset['foulsRemoved']}-й — удаление"
     )
     notes = " ".join(ruleset.get("notes", []))
-    return render("table_norms", composition=composition, fouls=fouls, notes=notes)
+    return render("table_norms", composition=composition, fouls=fouls, notes=notes, standards=standards_block())

@@ -139,3 +139,18 @@ PLAYER_SCHEMA = _obj(["analysis", "winPlan", "chosen", "options"], {
 
 
 REWRITE_SCHEMA = _obj(["answer"], {"answer": {"type": "string"}})
+
+REFERENCE_GRADES = ("лучший", "хороший", "нормальный")
+FEEDBACK_SCHEMA = _obj(["status"], {
+    "status": {"enum": ["ok", "clarify"]},
+    "questions": {"type": "array", "maxItems": 3, "items": _STR},
+    "title": _STR,
+    "situation": _STR,
+    "signs": {"type": "array", "items": _STR},
+    "principle": _STR,
+    "reasoning": _STR,
+    "options": {"type": "array", "items": _obj(["action", "grade", "comment"], {
+        "action": _STR, "target": _INT, "grade": {"enum": list(REFERENCE_GRADES)}, "comment": _STR,
+    })},
+    "mistakes": {"type": "array", "items": _obj(["action", "comment"], {"action": _STR, "comment": _STR})},
+})

@@ -1,3 +1,6 @@
-knowledge/
+knowledge/*
+!knowledge/references/
+!knowledge/standards/
 runs/
 __pycache__/
+*.tmp

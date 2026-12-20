@@ -16,6 +16,6 @@ $compass
 - Для типа `free` у действия есть `label`, для остальных — `target`.
 - `rationale` — почему вариант привлекателен или плох, `winPlan` — твой план на победу.
 
-$view
+$references$view
 
 $projection

@@ -10,6 +10,8 @@ TOPICS_FILE = CONTENT_DIR / "topics.json"
 TAGS_FILE = CONTENT_DIR / "tags.json"
 RULESET_FILE = CONTENT_DIR / "rulesets" / "fiim.json"
 KNOWLEDGE_DIR = TOOL_DIR / "knowledge"
+STANDARDS_DIR = KNOWLEDGE_DIR / "standards"
+REFERENCES_DIR = KNOWLEDGE_DIR / "references"
 COMPASS_DIR = TOOL_DIR / "spotgen" / "compass"
 PROMPTS_DIR = TOOL_DIR / "spotgen" / "prompts"
 RUNS_DIR = TOOL_DIR / "runs"
@@ -20,6 +22,7 @@ MODEL_NORMALIZER = "haiku"
 MODEL_ROLE = "haiku"
 MODEL_PLAYER = "sonnet"
 MODEL_JUDGE = "sonnet"
+MODEL_FEEDBACK = "sonnet"
 
 MAX_PARALLEL = 3
 CALL_TIMEOUT_S = 300

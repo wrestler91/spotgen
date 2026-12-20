@@ -10,6 +10,7 @@ from .knowledge import Knowledge, sandbox
 from .leak_check import option_leaks
 from .llm import LlmClient, LlmRequest
 from .llm_schemas import PLAYER_SCHEMA
+from .references import reading_issues, reading_schema
 from .timeline import legal_targets
 from .world import World
 
@@ -59,23 +60,26 @@ def option_issues(data: dict, world: World) -> tuple[Issue, ...]:
 def run_player(
     world: World, projection: tuple[dict, ...], client: LlmClient, knowledge: Knowledge
 ) -> PlayerAnswer:
+    role = world.hero["role"]
     payload = seal("player", {"view": views.hero_view(world), "projection": list(projection)}, world)
+    own = knowledge.references_for(role)
     user = prompts.render(
         "player",
         common=prompts.common_block(knowledge.rules_core),
         norms=prompts.norms_block(),
-        compass=knowledge.compass[world.hero["role"]],
+        compass=knowledge.compass[role],
+        references=prompts.references_block(knowledge.references_index(role), world.topic),
         question_type=world.question["type"],
         targets=", ".join(map(str, legal_targets(world))) or "любые",
         view=prompts.data_block("view", seal("player", {"view": payload.data["view"]}, world)),
         projection=prompts.data_block("projection", seal("player", {"projection": payload.data["projection"]}, world)),
     )
-    with sandbox() as cwd:
+    with sandbox(own) as cwd:
         request = LlmRequest(
-            "player", config.MODEL_PLAYER, SYSTEM, user, PLAYER_SCHEMA, cwd,
-            with_tools=True, knowledge_id=knowledge.knowledge_id,
+            "player", config.MODEL_PLAYER, SYSTEM, user, reading_schema(PLAYER_SCHEMA, own), cwd,
+            with_tools=True, knowledge_id=knowledge.id_for(role),
         )
-        data = client.call(request, lambda d: option_issues(d, world)).data
+        data = client.call(request, lambda d: reading_issues(d, own, world.topic) + option_issues(d, world)).data
     options = tuple(
         {"id": o["id"], "action": clean_action(o["action"]), "text": o["text"], "rationale": o["rationale"]}
         for o in data["options"]
