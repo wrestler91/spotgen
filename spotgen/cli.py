@@ -199,6 +199,7 @@ def _cmd_normalize(args: argparse.Namespace) -> int:
     if world is None:
         return code
     print(json.dumps(world.raw, ensure_ascii=False, indent=2))
+    _finish_run(run, not args.keep_run)
     return EXIT_OK
 
 
@@ -238,8 +239,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
     result = analyze(world, run, args.judge_samples, args.from_step, source.kind == "text")
     _print_analysis(result, run)
-    if not args.no_feedback:
-        _offer_feedback(run)
+    saved = None if args.no_feedback else _offer_feedback(run)
+    _finish_run(run, not args.keep_run and saved in (None, "saved"))
     return EXIT_OK
 
 
@@ -255,27 +256,56 @@ def _print_analysis(result, run) -> None:
         if verdict.explanation.get(key):
             print(f"{name}: {verdict.explanation[key]}")
     print(f"Сложность: {verdict.difficulty}; disagreement: {verdict.disagreement}", "; ".join(verdict.reasons))
-    print(f"Вызовов: {len(result.client.stats)}; каталог запуска: {run.path}")
+    print(f"Вызовов: {len(result.client.stats)}")
 
 
-def _offer_feedback(run, show: bool = False) -> bool:
-    """Отзыв автора после ответа агентов. False — эталон не сохранён."""
+def _finish_run(run, delete: bool) -> None:
+    """Запуск закончен: логи в runs/ больше не нужны. Оставляем, если к ним обещано вернуться."""
+    if delete:
+        run.remove()
+        print("Логи запуска удалены.", file=sys.stderr)
+    else:
+        print(f"Каталог запуска: {run.path}", file=sys.stderr)
+
+
+def _offer_feedback(run, show: bool = False) -> str:
+    """Отзыв автора после ответа агентов: «saved» — эталон записан, «cancelled» — автор отказался,
+    «skipped» — отзыва не было (нет терминала или прервано)."""
     from .feedback import run_feedback
 
     later = f"python3 -m spotgen feedback {run.path}"
     if not _interactive():
         print(f"Оценить ответ и сохранить эталон: {later}", file=sys.stderr)
-        return False
+        return "skipped"
     try:
         path = run_feedback(run, input, show)
     except (EOFError, KeyboardInterrupt):
         print(f"\nОтзыв прерван. Вернуться к нему: {later}", file=sys.stderr)
-        return False
+        return "skipped"
     except SpotgenError:
         print(f"Эталон не сохранён. Повторить: {later}", file=sys.stderr)
         raise
     print(f"Эталон сохранён: {path}" if path else f"Эталон не сохранён. Вернуться: {later}")
-    return path is not None
+    return "saved" if path is not None else "cancelled"
+
+
+def _cmd_clean(args: argparse.Namespace) -> int:
+    from .runlog import RunLog
+
+    runs = RunLog.all_runs()
+    if not runs:
+        print("В runs/ нет логов.")
+        return EXIT_OK
+    if not args.yes:
+        if not _interactive():
+            print("Нужен терминал или --yes.", file=sys.stderr)
+            return EXIT_NEED_INPUT
+        if input(f"Удалить {len(runs)} каталогов запусков из {config.RUNS_DIR}? [y/N] ").strip().lower() not in ("y", "д", "yes", "да"):
+            return EXIT_NEED_INPUT
+    for path in runs:
+        RunLog.open(path).remove()
+    print(f"Удалено каталогов: {len(runs)}.")
+    return EXIT_OK
 
 
 def _cmd_feedback(args: argparse.Namespace) -> int:
@@ -286,7 +316,10 @@ def _cmd_feedback(args: argparse.Namespace) -> int:
     run = RunLog.open(args.run_dir)
     if _interactive():
         ensure_selftest(LlmClient(40))
-    return EXIT_OK if _offer_feedback(run, show=True) else EXIT_NEED_INPUT
+    saved = _offer_feedback(run, show=True)
+    if saved == "saved":
+        _finish_run(run, not args.keep_run)
+    return EXIT_OK if saved == "saved" else EXIT_NEED_INPUT
 
 
 def _cmd_generate(args: argparse.Namespace) -> int:
@@ -344,10 +377,12 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         flag = " [disagreement: " + "; ".join(result.analysis.verdict.reasons) + "]" if result.analysis.verdict.disagreement else ""
         print(f"Создан: {result.path}{flag}")
         print("Черновик требует ручного просмотра перед статусом review.")
+        saved = None
         if len(prepared) == 1 and not args.no_feedback:
             _print_analysis(result.analysis, run)
             print("Отзыв меняет только эталоны: созданный черновик спота останется как есть.")
-            _offer_feedback(run)
+            saved = _offer_feedback(run)
+        _finish_run(run, not args.keep_run and saved in (None, "saved"))
     return EXIT_ERROR if failed and code == EXIT_OK else code
 
 
@@ -373,6 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     norm.add_argument("input")
     norm.add_argument("--role")
     norm.add_argument("--normalizer-model", default=config.MODEL_NORMALIZER)
+    norm.add_argument("--keep-run", action="store_true", help="не удалять логи запуска")
     norm.set_defaults(func=_cmd_normalize)
     an = sub.add_parser("analyze", help="роли и проекция (дальше — игрок и судья)")
     an.add_argument("input")
@@ -384,10 +420,15 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--normalizer-model", default=config.MODEL_NORMALIZER)
     an.add_argument("--resume", metavar="RUN_DIR")
     an.add_argument("--no-feedback", action="store_true", help="не спрашивать оценку ответа")
+    an.add_argument("--keep-run", action="store_true", help="не удалять логи запуска")
     an.set_defaults(func=_cmd_analyze)
     fb = sub.add_parser("feedback", help="оценить ответ агентов из каталога запуска и сохранить эталон")
     fb.add_argument("run_dir", metavar="RUN_DIR")
+    fb.add_argument("--keep-run", action="store_true", help="не удалять логи после сохранения эталона")
     fb.set_defaults(func=_cmd_feedback)
+    cl = sub.add_parser("clean", help="удалить все логи запусков из runs/")
+    cl.add_argument("--yes", action="store_true", help="без вопроса")
+    cl.set_defaults(func=_cmd_clean)
     gen = sub.add_parser("generate", help="создать черновик спота")
     gen.add_argument("inputs", nargs="+", metavar="INPUT")
     gen.add_argument("--role")
@@ -398,6 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--resume", metavar="RUN_DIR")
     gen.add_argument("--from", dest="from_step", choices=["player", "judge"])
     gen.add_argument("--no-feedback", action="store_true", help="не спрашивать оценку ответа")
+    gen.add_argument("--keep-run", action="store_true", help="не удалять логи запуска")
     gen.set_defaults(func=_cmd_generate)
     return parser
 

@@ -243,8 +243,10 @@ def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
     question = data["question"]
     if question is not None:
         question = {k: v for k, v in question.items() if v is not None}
+    phase = data["phase"] or _guess_phase(publicLog)
+    question = fit_question(question, phase, role, notes)
     situation = {
-        "phase": data["phase"] or _guess_phase(publicLog),
+        "phase": phase,
         "seats": derive_seats(publicLog),
         "hero": {"seat": data["heroSeat"], "role": role},
         "publicLog": publicLog, "speechTags": tags,
@@ -266,6 +268,25 @@ def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
         "situation": situation,
         **({"world": world} if world else {}),
     }
+
+
+def fit_question(question: dict | None, phase: dict | None, role: str, notes: list[str] | None) -> dict | None:
+    """Тип вопроса, который не поддержан в фазе (например «vote» на речах), заменяется на `free`:
+    текст вопроса остаётся, а решать, как сыграть, всё равно герою."""
+    from .preflight import SUPPORT
+
+    if question is None or phase is None or question["type"] not in SUPPORT:
+        return question
+    roles, period, stages = SUPPORT[question["type"]]
+    if (roles is None or role in roles) and phase["period"] == period and phase["stage"] in stages:
+        return question
+    if not (phase["period"] == "day" or role in ("sheriff", "mafia", "don")):
+        return question
+    if notes is not None:
+        notes.append(
+            f"Вопрос {question['type']} не подходит фазе {phase['period']}/{phase['stage']}: заменён на free"
+        )
+    return {**question, "type": "free"}
 
 
 def _vote_sources(events: list[dict], log: list[dict]) -> list[dict | None]:

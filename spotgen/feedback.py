@@ -296,11 +296,16 @@ def _run(run: RunLog, ask: Ask, show: bool) -> Path | None:
             if accepted:
                 data = _accepted_content(data, player, verdict)
             body = build_body(world, data)
-            if not accepted:
-                print("\n" + body.split("\n\n## Стол")[0])
-                fix = _ask_text(ask, "\nПустой ответ — сохранить эталон. Иначе напиши, что исправить.", False)
-            if accepted or not fix:
-                return references.save_reference(_meta(world, data, feedback["score"], run), body, same)
+            print("\n" + body.split("\n\n## Стол")[0])
+            fix = "" if accepted else _ask_text(
+                ask, "\nПустой ответ — перейти к сохранению. Иначе напиши, что исправить.", False
+            )
+            if not fix:
+                meta = _meta(world, data, feedback["score"], run)
+                target = references.planned_path(meta, same)
+                if not _ask_yes(ask, f"\nСохранить эталон в {target}? [да/нет]: "):
+                    return None
+                return references.save_reference(meta, body, same)
             draft = json.dumps({k: v for k, v in data.items() if k != "status"}, ensure_ascii=False)
             added = [{"question": f"Автор прочитал эталон, который ты составил:\n{draft}\nИ просит его исправить.", "answer": fix}]
         feedback = {**feedback, "clarifications": [*feedback["clarifications"], *added]}

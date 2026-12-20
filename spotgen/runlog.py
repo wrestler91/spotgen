@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,15 @@ class RunLog:
     @classmethod
     def create(cls, name: str) -> "RunLog":
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = config.RUNS_DIR / f"{stamp}-{_safe(name)}"
-        path.mkdir(parents=True, exist_ok=False)
-        return cls(path)
+        for n in range(1, 100):  # два запуска в одну секунду получают разные каталоги
+            suffix = "" if n == 1 else f"-{n}"
+            path = config.RUNS_DIR / f"{stamp}-{_safe(name)}{suffix}"
+            try:
+                path.mkdir(parents=True)
+            except FileExistsError:
+                continue
+            return cls(path)
+        raise SpotgenError.of("RUN_NOT_CREATED", f"Не удалось создать каталог запуска в {config.RUNS_DIR}")
 
     @classmethod
     def open(cls, path: str | Path) -> "RunLog":
@@ -36,6 +43,20 @@ class RunLog:
         if not p.is_dir():
             raise SpotgenError.of("RUN_NOT_FOUND", f"Каталог запуска не найден: {p}")
         return cls(p)
+
+    def remove(self) -> None:
+        """Удаляет каталог запуска. Только прямые потомки runs/: чужой путь не трогаем."""
+        target = self.path.resolve()
+        if target.parent != config.RUNS_DIR.resolve() or not target.is_dir():
+            raise SpotgenError.of("RUN_NOT_REMOVED", f"Не каталог запуска в {config.RUNS_DIR}: {self.path}")
+        shutil.rmtree(target)
+
+    @staticmethod
+    def all_runs() -> list[Path]:
+        """Каталоги запусков; служебные файлы (.selftest.json) не входят."""
+        if not config.RUNS_DIR.is_dir():
+            return []
+        return sorted(p for p in config.RUNS_DIR.iterdir() if p.is_dir() and not p.is_symlink())
 
     def write(self, name: str, data: Any) -> Path:
         target = self.path / name

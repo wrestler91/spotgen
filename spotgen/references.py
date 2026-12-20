@@ -172,13 +172,18 @@ def _new_path(role: str, topic: str) -> str:
     return f"{role}/{topic}/{number:03d}.md"
 
 
+def planned_path(meta: Mapping[str, object], replace: Reference | None = None) -> Path:
+    """Куда будет записан эталон; файл не создаётся."""
+    return config.REFERENCES_DIR / (replace.path if replace else _new_path(str(meta["role"]), str(meta["topic"])))
+
+
 def save_reference(meta: Mapping[str, object], body: str, replace: Reference | None = None) -> Path:
     """Пишет эталон (новый или вместо `replace`) и обновляет индекс."""
     role, topic = str(meta["role"]), str(meta["topic"])
     if role not in config.ROLES or not SLUG.match(topic):
         raise SpotgenError.of("REFERENCE_FORMAT", f"Недопустимые роль или тема: {role}/{topic}")
     head = "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in meta.items())
-    target = config.REFERENCES_DIR / (replace.path if replace else _new_path(role, topic))
+    target = planned_path(meta, replace)
     target.parent.mkdir(parents=True, exist_ok=True)
     _replace_file(target, f"---\n{head}\n---\n\n{body.strip()}\n")
     sync_index(load_references())
