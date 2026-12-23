@@ -1,7 +1,6 @@
 """Отзыв автора на результат запуска -> эталон. Промпт агента: prompts/feedback.md."""
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import date
 from pathlib import Path
@@ -15,7 +14,7 @@ except ImportError:
 from . import config, prompts, references
 from .errors import Issue, SpotgenError
 from .guard import seal
-from .knowledge import Knowledge, empty_dir, load_knowledge
+from .knowledge import Knowledge, empty_dir
 from .llm import LlmClient, LlmRequest
 from .llm_schemas import FEEDBACK_SCHEMA, REFERENCE_GRADES
 from .runlog import RunLog
@@ -39,10 +38,6 @@ MODES = {
 }
 
 
-class _Cancelled(Exception):
-    """Автор ввёл «отмена»."""
-
-
 # --- результат запуска ---------------------------------------------------------------
 
 def _read_result(run: RunLog) -> tuple[World, dict, dict]:
@@ -52,7 +47,7 @@ def _read_result(run: RunLog) -> tuple[World, dict, dict]:
     return parse_world(raw), player, verdict
 
 
-def _action_name(action: dict) -> str:
+def action_name(action: dict) -> str:
     if action["type"] == "free":
         return action["label"]
     verbs = {"vote": "Голосовать в", "nominate": "Выставить", "shoot": "Стрелять в", "check": "Проверить"}
@@ -65,67 +60,13 @@ def result_text(player: dict, verdict: dict) -> str:
     for o in player["options"]:
         grade, comment = grades[o["id"]]
         mark = " (выбор игрока)" if o["id"] == player["chosen"] else ""
-        lines.append(f"[{GRADE_NAMES[grade]}] {_action_name(o['action'])}{mark}\n    Речь: {o['text']}\n    Почему: {comment}")
+        lines.append(f"[{GRADE_NAMES[grade]}] {action_name(o['action'])}{mark}\n    Речь: {o['text']}\n    Почему: {comment}")
     explanation = verdict["explanation"]
     lines.append(f"\nОбоснование: {explanation['principle']}")
     for key, name in EXTRA_EXPLANATION:
         if explanation.get(key):
             lines.append(f"{name}: {explanation[key]}")
     return "\n".join(lines)
-
-
-# --- диалог --------------------------------------------------------------------------
-
-def _ask_score(ask: Ask) -> int:
-    while True:
-        answer = ask(f"\nОценка ответа от 1 до {TOP_SCORE} ({TOP_SCORE} — принять как эталон): ").strip()
-        if answer in tuple(str(n) for n in range(1, TOP_SCORE + 1)):
-            return int(answer)
-        print(f"Нужно число от 1 до {TOP_SCORE}.")
-
-
-def _ask_yes(ask: Ask, prompt: str) -> bool:
-    while True:
-        answer = ask(prompt).strip().casefold()
-        if answer in YES + NO:
-            return answer in YES
-        print("Ответь «да» или «нет».")
-
-
-def _ask_text(ask: Ask, prompt: str, required: bool) -> str:
-    """Многострочный ответ: ввод заканчивается пустой строкой."""
-    while True:
-        print(f"{prompt}\n(можно несколько строк; пустая строка — конец ввода; «отмена» — выйти без сохранения)")
-        lines = []
-        while line := ask("> ").strip():
-            lines.append(line)
-        if len(lines) == 1 and lines[0].casefold().strip(" .!?«»\"") == CANCEL:
-            raise _Cancelled
-        if lines or not required:
-            return "\n".join(lines)
-        print("Здесь нужен текст.")
-
-
-def _collect(ask: Ask) -> dict:
-    score = _ask_score(ask)
-    if score == TOP_SCORE:
-        return {"score": score, "rationaleOk": True, "rationale": "", "options": "", "clarifications": []}
-    confirmed = _ask_yes(ask, "Обоснование верное? [да/нет]: ")
-    rationale = "" if confirmed else _ask_text(ask, "Напиши правильное обоснование.", True)
-    options = _ask_text(
-        ask, "Напиши правильные варианты решений: какой лучший, хороший, нормальный. "
-             "Пустой ответ — оставить варианты агентов.", False)
-    return {"score": score, "rationaleOk": confirmed, "rationale": rationale, "options": options, "clarifications": []}
-
-
-def _draft(run: RunLog, result_id: str, ask: Ask) -> dict:
-    """Отзыв автора; введённое раньше по этому же результату можно не набирать заново."""
-    saved = run.read(DRAFT_FILE)
-    if saved and saved["resultId"] == result_id and _ask_yes(
-        ask, f"Есть сохранённый отзыв (оценка {saved['feedback']['score']}). Продолжить с ним? [да/нет]: "
-    ):
-        return saved["feedback"]
-    return _collect(ask)
 
 
 # --- агент ---------------------------------------------------------------------------
@@ -170,7 +111,7 @@ def _check(world: World, accepted: bool):
     return check
 
 
-def _ask_agent(world: World, result: str, feedback: dict, client: LlmClient, knowledge: Knowledge) -> dict:
+def ask_agent(world: World, result: str, feedback: dict, client: LlmClient, knowledge: Knowledge) -> dict:
     accepted = feedback["score"] == TOP_SCORE
     view = seal("judge", {"view": hero_view(world)}, world).data["view"]
     user = prompts.render(
@@ -195,7 +136,7 @@ def _accepted_content(data: dict, player: dict, verdict: dict) -> dict:
     options, mistakes = [], []
     for o in player["options"]:
         grade, comment = grades[o["id"]]
-        entry = {"action": f"{_action_name(o['action'])}. Речь: «{o['text']}»", "comment": comment}
+        entry = {"action": f"{action_name(o['action'])}. Речь: «{o['text']}»", "comment": comment}
         if GRADE_NAMES[grade] in REFERENCE_GRADES:
             options.append({**entry, "grade": GRADE_NAMES[grade]})
         else:
@@ -258,56 +199,29 @@ def _meta(world: World, data: dict, score: int, run: RunLog) -> dict:
 
 # --- сценарий ------------------------------------------------------------------------
 
+def _read_answer(ask: Ask, step) -> str:
+    if step.kind != "text":
+        return ask(step.text)
+    print(f"{step.text}\n(можно несколько строк; пустая строка — конец ввода; «отмена» — выйти без сохранения)")
+    lines = []
+    while line := ask("> ").strip():
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def run_feedback(run: RunLog, ask: Ask, show: bool = True) -> Path | None:
     """Оценка -> (исправления -> уточнения) -> файл эталона. None — автор отказался сохранять."""
-    try:
-        return _run(run, ask, show)
-    except _Cancelled:
-        return None
+    from .feedback_flow import AnswerError, FeedbackSession, Finished
 
-
-def _run(run: RunLog, ask: Ask, show: bool) -> Path | None:
-    world, player, verdict = _read_result(run)
-    result = result_text(player, verdict)
+    session = FeedbackSession(run, on_stage=print)
     if show:
-        print(result)
-    result_id = hashlib.sha256(result.encode("utf-8")).hexdigest()[:16]
-    feedback = _draft(run, result_id, ask)
-
-    def remember() -> None:
-        run.write(DRAFT_FILE, {"resultId": result_id, "feedback": feedback})
-
-    remember()
-    same = references.find_same(world)
-    if same and not _ask_yes(ask, f"Для этой ситуации уже есть эталон {same.path}. Заменить его? [да/нет]: "):
-        return None
-    knowledge = load_knowledge()
-    client = LlmClient(LlmClient.call_budget(MAX_ROUNDS), run)
-    for _ in range(MAX_ROUNDS):
-        print("Агент разбирает отзыв…")
-        data = _ask_agent(world, result, feedback, client, knowledge)
-        if data["status"] == "clarify":
-            added = [
-                {"question": f"Вопрос агента: {q}", "answer": _ask_text(ask, f"\nУточнение: {q}", True)}
-                for q in data["questions"]
-            ]
-        else:
-            accepted = feedback["score"] == TOP_SCORE
-            if accepted:
-                data = _accepted_content(data, player, verdict)
-            body = build_body(world, data)
-            print("\n" + body.split("\n\n## Стол")[0])
-            fix = "" if accepted else _ask_text(
-                ask, "\nПустой ответ — перейти к сохранению. Иначе напиши, что исправить.", False
-            )
-            if not fix:
-                meta = _meta(world, data, feedback["score"], run)
-                target = references.planned_path(meta, same)
-                if not _ask_yes(ask, f"\nСохранить эталон в {target}? [да/нет]: "):
-                    return None
-                return references.save_reference(meta, body, same)
-            draft = json.dumps({k: v for k, v in data.items() if k != "status"}, ensure_ascii=False)
-            added = [{"question": f"Автор прочитал эталон, который ты составил:\n{draft}\nИ просит его исправить.", "answer": fix}]
-        feedback = {**feedback, "clarifications": [*feedback["clarifications"], *added]}
-        remember()
-    raise SpotgenError.of("FEEDBACK_ROUNDS", f"Отзыв не разобран за {MAX_ROUNDS} кругов; введённое сохранено в {run.path / DRAFT_FILE}")
+        print(session.result)
+    step = session.begin()
+    while not isinstance(step, Finished):
+        if step.preview:
+            print("\n" + step.preview)
+        try:
+            step = session.reply(_read_answer(ask, step))
+        except AnswerError as err:
+            print(err)
+    return step.path

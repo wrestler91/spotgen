@@ -51,6 +51,8 @@ def seat_context(world: World) -> dict[str, dict]:
         if split and seat in split["seats"]:
             partner = next(s for s in split["seats"] if s != seat)
             ctx["firstDaySplit"] = {"partner": partner, "decidedBy": split["decidedBy"]}
+            if split.get("liftVoters"):
+                ctx["firstDaySplit"]["liftVoters"] = list(split["liftVoters"])
         out[str(seat)] = ctx
     return out
 

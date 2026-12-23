@@ -63,6 +63,8 @@ NORMALIZER_SCHEMA = _obj(
             "type": {"enum": ["split", "nomination", "vote", "eliminated", "killed", "miss", "bestMove"]},
             "day": _INT, "night": _INT, "seat": _INT, "by": _INT, "target": _INT,
             "seats": {"type": ["array", "null"], "items": {"type": "integer"}},
+            "liftVoters": {"type": ["array", "null"], "items": {"type": "integer"}},
+            "liftQuote": {"type": ["string", "null"]},
             "decidedBy": _INT, "how": {"enum": ["voted", "removed", None]},
             "ballots": {"type": ["array", "null"], "items": _obj(["target", "voters"], {
                 "target": {"type": "integer"}, "voters": {"type": "array", "items": {"type": "integer"}},

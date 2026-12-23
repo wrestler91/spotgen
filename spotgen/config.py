@@ -17,6 +17,10 @@ PROMPTS_DIR = TOOL_DIR / "spotgen" / "prompts"
 RUNS_DIR = TOOL_DIR / "runs"
 RULES_PDF = ROOT / "docs" / "Official rulls of Mafia.pdf"
 BOOK_PDF = ROOT / "docs" / "mafia-v-stile-dzen.pdf"
+UI_DIR = TOOL_DIR / "ui"
+SITE_CSS_DIR = ROOT / "web" / "css"
+SITE_FONTS_DIR = ROOT / "web" / "fonts"
+SITE_STYLES = ("tokens.css", "fonts.css")
 
 MODEL_NORMALIZER = "haiku"
 MODEL_ROLE = "haiku"
@@ -30,6 +34,10 @@ RATE_LIMIT_PAUSE_S = 60
 MAX_ATTEMPTS = 2
 MAX_INPUT_BYTES = 65536
 JUDGE_SAMPLES = 3
+SERVER_HOST = "127.0.0.1"
+SERVER_PORT = 8765
+TOKEN_HEADER = "X-Spotgen-Token"
+MAX_BODY_BYTES = 2 * MAX_INPUT_BYTES  # текст до MAX_INPUT_BYTES плюс экранирование JSON
 CALL_BUDGET_USD: float | None = 2.0  # флаг работает с подпиской, считает по прайс-листу
 
 ISOLATION_FLAGS = (

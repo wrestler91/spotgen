@@ -16,7 +16,7 @@ from .world import read_json_object
 
 SYSTEM = "Ты — нормализатор описаний ситуаций спортивной мафии. Не придумывай фактов."
 SPLIT_DESCRIPTION = (
-    "в день 1 стол пилит двоих 5:5 и оставляет обоих; один из пары — 1-й игрок (вторым может быть и 10-й); "
+    "в день 1 стол пилит двоих 5:5 и оставляет обоих либо поднимает и выводит обоих; один из пары — 1-й игрок (вторым может быть и 10-й); "
     "`decidedBy` — 1, если пару попросил 1-й, или 10, если её выбрал 10-й. Если текст не говорит этого "
     "словами, выведи по смыслу (кто хотел эту пару) и процитируй это место."
 )
@@ -150,6 +150,9 @@ def drop_unsupported(data: dict, text: str) -> tuple[dict, list[str]]:
             if e.get("decidedBy") not in (1, 10) or len(seats) != 2 or not _quote_ok(e.get("quote"), text, seats):
                 dropped.append(f"split: {json.dumps(e, ensure_ascii=False)}")
                 continue
+            if e.get("liftVoters") and not _quote_ok(e.get("liftQuote"), text, sorted(set(e["liftVoters"]))):
+                dropped.append(f"голоса за подъём: {e['liftVoters']}")
+                e = {**e, "liftVoters": None}
         if e["type"] == "vote" and e.get("allTarget") is not None:
             numbers = [e["allTarget"], *(e.get("allExcept") or [])]
             if not (_quote_ok(e.get("quote"), text, numbers) and "кроме" in (e.get("quote") or "").casefold()):
@@ -223,7 +226,10 @@ def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
         fields = EVENT_FIELDS[e["type"]]
         if any(e.get(f) is None for f in fields if f != "ballots"):
             continue
-        publicLog.append({f: e[f] for f in fields})
+        entry = {f: e[f] for f in fields}
+        if e["type"] == "split" and e.get("liftVoters"):
+            entry["liftVoters"] = sorted(set(e["liftVoters"]))
+        publicLog.append(entry)
     publicLog.sort(key=_event_key)
     for strict_event, source in zip(publicLog, _vote_sources(data["events"], publicLog)):
         if source is None:
@@ -330,8 +336,9 @@ def _fixable_issues(data: dict) -> tuple[Issue, ...]:
     last = 0
     for e in data["events"]:
         stamp = (e.get("day") or e.get("night") or 0) * 2 + (1 if e.get("night") else 0)
-        if e["type"] != "split" and (e.get("day") == 1):
-            issues.append(Issue("DAY1_EVENT", "В день 1 допустим только split"))
+        lift = e["type"] == "eliminated" and e.get("how") == "voted"
+        if e["type"] != "split" and not lift and e.get("day") == 1:
+            issues.append(Issue("DAY1_EVENT", "В день 1 допустимы только split и уход обоих из пары"))
         if stamp < last:
             issues.append(Issue("LOG_ORDER", f"Событие {e['type']} нарушает хронологию"))
         last = max(last, stamp)

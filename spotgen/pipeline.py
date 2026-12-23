@@ -4,11 +4,12 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from . import projection
 from .errors import SpotgenError
 from .knowledge import Knowledge, load_knowledge
-from .llm import LlmClient
+from .llm import LlmClient, Observer
 from .preflight import preflight
 from .judge import Verdict
 from .player import PlayerAnswer
@@ -28,15 +29,25 @@ class Forecast:
     projection: tuple[dict, ...]
 
 
-def _log(message: str) -> None:
-    print(message, file=sys.stderr)
+Stage = Callable[[str, str], None]  # (ключ этапа, текст)
+
+
+def _log(key: str, text: str) -> None:
+    print(text, file=sys.stderr)
 
 
 def planned_calls(world: World, text_input: bool = False) -> int:
     return len(roles_to_run(world)) + (1 if text_input else 0)
 
 
-def forecast(world: World, run: RunLog, extra_calls: int = 0, client: LlmClient | None = None) -> Forecast:
+def planned_total(world: World, text_input: bool = False, judge_samples: int = config.JUDGE_SAMPLES) -> int:
+    return planned_calls(world, text_input) + 1 + judge_samples
+
+
+def forecast(
+    world: World, run: RunLog, extra_calls: int = 0, client: LlmClient | None = None,
+    on_stage: Stage = _log,
+) -> Forecast:
     pre = preflight(world)
     if not pre.ok:
         raise SpotgenError(*pre.errors)
@@ -48,7 +59,7 @@ def forecast(world: World, run: RunLog, extra_calls: int = 0, client: LlmClient 
         "roles": {r: role_view(world, r) for r in roles_to_run(world)},
         "hero": hero_view(world),
     })
-    _log("роли: запуск агентов")
+    on_stage("roles", "роли: запуск агентов")
     decisions = run_roles(world, client, knowledge)
     run.write("roles.json", {
         r: {"perSeat": list(d.per_seat), "winPlan": d.win_plan} for r, d in decisions.items()
@@ -59,7 +70,7 @@ def forecast(world: World, run: RunLog, extra_calls: int = 0, client: LlmClient 
     )
     run.write("projection.json", list(proj))
     run.write("report.json", {"models": {"role": config.MODEL_ROLE}, "calls": client.stats})
-    _log(f"проекция: {len(proj)} мест")
+    on_stage("projection", f"проекция: {len(proj)} мест")
     return Forecast(world, knowledge, decisions, proj)
 
 
@@ -82,6 +93,7 @@ def _judge_seed(world: World) -> str:
 def analyze(
     world: World, run: RunLog, judge_samples: int = config.JUDGE_SAMPLES,
     from_step: str | None = None, text_input: bool = False,
+    observer: Observer | None = None, on_stage: Stage = _log,
 ) -> Analysis:
     from .judge import aggregate, run_judges
     from .player import run_player
@@ -90,17 +102,17 @@ def analyze(
     labels = tuple(f"judge-{i}" for i in range(1, 6))
     if from_step in ("player", "judge"):
         run.discard_from((("player",) if from_step == "player" else ()) + labels)
-    budget = LlmClient.call_budget(planned_calls(world, text_input) + 1 + judge_samples)
-    client = LlmClient(budget, run)
-    fc = forecast(world, run, client=client)
-    _log("игрок: запуск")
+    budget = LlmClient.call_budget(planned_total(world, text_input, judge_samples))
+    client = LlmClient(budget, run, observer)
+    fc = forecast(world, run, client=client, on_stage=on_stage)
+    on_stage("player", "игрок: запуск")
     player = run_player(world, fc.projection, client, fc.knowledge)
     run.write("player.json", {
         "analysis": player.analysis, "winPlan": player.win_plan,
         "chosen": player.chosen, "options": list(player.options),
     })
     judge_options = [{"id": o["id"], "action": o["action"], "text": o["text"]} for o in player.options]
-    _log(f"судья: {judge_samples} выборок")
+    on_stage("judge", f"судья: {judge_samples} выборок")
     answers = run_judges(
         hero_view(world), list(fc.projection), judge_options, client, fc.knowledge,
         judge_samples, _judge_seed(world), world=world,

@@ -28,7 +28,9 @@ def horizon(world: World) -> Horizon:
     if stage == "vote":
         return Horizon(frozenset(), frozenset(), alive, frozenset(nominees_today(world)))
     yet = alive - spoken_today(world)
-    return Horizon(yet, yet, alive, None)
+    # вопрос «в кого голосовать» до голосования: цели — уже выставленные
+    asks_vote = (world.question or {}).get("type") == "vote"
+    return Horizon(yet, yet, alive, frozenset(nominees_today(world)) if asks_vote else None)
 
 
 def allowed_fields(world: World, seat: int) -> frozenset[str]:

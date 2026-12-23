@@ -14,7 +14,7 @@ MIN_TARGETS = 3
 TARGETED = ("vote", "nominate", "shoot", "check")
 # тип вопроса -> (роли героя, период, стадии); None — без ограничения
 SUPPORT = {
-    "vote": (None, "day", ("vote",)),
+    "vote": (None, "day", ("speeches", "nomination", "vote")),
     "nominate": (None, "day", ("speeches", "nomination")),
     "check": (("sheriff", "don"), "night", ("night",)),
     "shoot": (("mafia", "don"), "night", ("night",)),

@@ -28,6 +28,17 @@ Check = Callable[[dict], Sequence[Issue]]
 
 
 @dataclass(frozen=True)
+class CallNotice:
+    event: str  # "start" | "done" | "failed"
+    label: str
+    cached: bool = False
+
+
+# Вызывается из рабочих потоков: реализация обязана быть потокобезопасной.
+Observer = Callable[[CallNotice], None]
+
+
+@dataclass(frozen=True)
 class LlmRequest:
     label: str
     model: str
@@ -102,9 +113,10 @@ def _schema_issues(schema: dict, data: dict) -> tuple[Issue, ...]:
 
 
 class LlmClient:
-    def __init__(self, max_calls: int, run_log: RunLog | None = None):
+    def __init__(self, max_calls: int, run_log: RunLog | None = None, observer: Observer | None = None):
         self.max_calls = max_calls
         self.run_log = run_log
+        self._observer = observer
         self._sem = threading.BoundedSemaphore(config.MAX_PARALLEL)
         self._lock = threading.Lock()
         self._calls = 0
@@ -119,8 +131,17 @@ class LlmClient:
         if self.run_log is not None:
             stored = self.run_log.stored(request.label, key)
             if stored is not None:
+                self._notify(CallNotice("done", request.label, cached=True))
                 return LlmResult(data=stored, attempts=0)
 
+        self._notify(CallNotice("start", request.label))
+        try:
+            return self._attempts(request, key, check)
+        except SpotgenError:
+            self._notify(CallNotice("failed", request.label))
+            raise
+
+    def _attempts(self, request: LlmRequest, key: str, check: Check | None) -> LlmResult:
         feedback: tuple[Issue, ...] = ()
         started = time.monotonic()
         for attempt in range(1, config.MAX_ATTEMPTS + 1):
@@ -138,8 +159,13 @@ class LlmClient:
                     self.run_log.store(request.label, key, data)
                 duration = int((time.monotonic() - started) * 1000)
                 self._record(request, envelope, attempt, duration)
+                self._notify(CallNotice("done", request.label))
                 return LlmResult(data, envelope.get("modelUsage", {}), duration, attempt)
         raise SpotgenError(*feedback)
+
+    def _notify(self, notice: CallNotice) -> None:
+        if self._observer is not None:
+            self._observer(notice)
 
     def _reserve_call(self) -> None:
         with self._lock:

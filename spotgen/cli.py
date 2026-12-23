@@ -289,6 +289,13 @@ def _offer_feedback(run, show: bool = False) -> str:
     return "saved" if path is not None else "cancelled"
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .server.app import run_server
+
+    run_server(args.port)
+    return EXIT_OK
+
+
 def _cmd_clean(args: argparse.Namespace) -> int:
     from .runlog import RunLog
 
@@ -426,6 +433,9 @@ def build_parser() -> argparse.ArgumentParser:
     fb.add_argument("run_dir", metavar="RUN_DIR")
     fb.add_argument("--keep-run", action="store_true", help="не удалять логи после сохранения эталона")
     fb.set_defaults(func=_cmd_feedback)
+    srv = sub.add_parser("serve", help="локальная веб-страница: форма, анализ, отзыв")
+    srv.add_argument("--port", type=int, default=config.SERVER_PORT)
+    srv.set_defaults(func=_cmd_serve)
     cl = sub.add_parser("clean", help="удалить все логи запусков из runs/")
     cl.add_argument("--yes", action="store_true", help="без вопроса")
     cl.set_defaults(func=_cmd_clean)
