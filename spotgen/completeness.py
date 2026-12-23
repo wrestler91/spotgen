@@ -42,11 +42,20 @@ def _required_nights(world: World, holder: int) -> list[int]:
     return nights
 
 
+def _until_sheriff_found(world: World, checks: tuple | None, nights: list[int]) -> list[int]:
+    """Дону, нашедшему шерифа, дальше проверять некого."""
+    sheriffs = seats_of(world, "sheriff")
+    found = [c["night"] for c in checks or () if c["seat"] in sheriffs]
+    return [n for n in nights if not found or n <= min(found)]
+
+
 def _missing_checks(world: World, role: str, key: str, checks: tuple | None) -> list[MissingItem]:
     holders = seats_of(world, role)
     if not holders:
         return []
     nights = _required_nights(world, holders[0])
+    if role == "don":
+        nights = _until_sheriff_found(world, checks, nights)
     have = {c["night"] for c in checks or ()}
     absent = [n for n in nights if n not in have]
     if not absent:

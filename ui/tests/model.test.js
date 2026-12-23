@@ -1,53 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { normalizeForm } from "../js/form-sync.js";
 import {
-  aliveAtDay, aliveAtNight, checkNights, toRequest, emptyForm, heroRole, normalizeForm, presenceIssues,
-  requiredDays, requiredNights, setIn, suggestTopic,
+  aliveAtDay, aliveAtNight, allowedCheckNights, checkNights, decisionMoment, emptyForm, heroRole, presenceIssues,
+  questionTypes, requiredDays, requiredNights, setIn, suggestTopic, toRequest,
 } from "../js/model.js";
-
-const META = {
-  questionTypes: { "sheriff/night/night": ["check", "free"], "peaceful/day/vote": ["vote", "free"] },
-  questionDefaults: { vote: "В кого голосуете?", check: "Кого проверяете этой ночью?", free: "Как сыграете?" },
-  topics: [
-    { role: "peaceful", slug: "popil-3" }, { role: "peaceful", slug: "popil-2" },
-    { role: "peaceful", slug: "critical-round" }, { role: "sheriff", slug: "math-win" },
-    { role: "mafia", slug: "shooting" },
-  ],
-};
+import { META, sheriffForm } from "./fixtures.js";
 
 const decision = (period, number, stage) => ({ ...emptyForm(), decision: { period, number, stage } });
-
-// Форма из примера examples/sheriff.json в виде, который отдаёт сервер.
-function sheriffForm() {
-  const example = JSON.parse(readFileSync(new URL("../../examples/sheriff.json", import.meta.url), "utf8"));
-  const log = example.situation.publicLog;
-  const days = {};
-  const nights = {};
-  for (const e of log) {
-    if (e.type === "killed") nights[e.night] = { night: e.night, outcome: "killed", seat: e.seat };
-    const day = e.day > 1 ? (days[e.day] ??= { day: e.day, nominations: [], votes: [], eliminated: [] }) : null;
-    if (e.type === "nomination") day.nominations.push({ by: e.by, target: e.target });
-    if (e.type === "vote") day.votes.push(e.ballots);
-    if (e.type === "eliminated") day.eliminated.push({ seat: e.seat, how: e.how });
-  }
-  const roles = example.world.trueRoles;
-  const seatOf = (role) => roles.find((r) => r.role === role).seat;
-  return {
-    ...emptyForm(),
-    heroSeat: 5,
-    trueRoles: { sheriff: seatOf("sheriff"), don: seatOf("don"), mafia: roles.filter((r) => r.role === "mafia").map((r) => r.seat) },
-    topic: example.topic,
-    decision: example.situation.phase,
-    question: example.situation.question,
-    split: { partner: 2, decidedBy: 10 },
-    days: Object.values(days),
-    nights: Object.values(nights),
-    sheriffChecks: example.world.sheriffChecks,
-    donChecks: example.world.donChecks,
-  };
-}
 
 test("requiredNights and requiredDays follow the decision moment", () => {
   assert.deepEqual([requiredNights(decision("night", 1, "night")), requiredDays(decision("night", 1, "night"))], [[], []]);
@@ -65,6 +26,14 @@ test("checkNights stops at the holder's death", () => {
   const voted = { ...base, days: [{ day: 3, nominations: [], votes: [], eliminated: [{ seat: 10, how: "voted" }] }] };
   assert.deepEqual(checkNights(voted, "don"), [1, 2]);
   assert.deepEqual(checkNights(emptyForm(), "sheriff"), []);
+});
+
+test("don checks stop being required after the sheriff is found", () => {
+  const base = { ...decision("day", 4, "speeches"), trueRoles: { sheriff: 5, don: 10, mafia: [] } };
+  const form = { ...base, donChecks: [{ night: 1, seat: 2 }, { night: 2, seat: 5 }] };
+  assert.deepEqual(checkNights(form, "don"), [1, 2]);
+  assert.deepEqual(allowedCheckNights(form, "don"), [1, 2, 3]);
+  assert.deepEqual(checkNights(form, "sheriff"), [1, 2, 3]);
 });
 
 test("aliveAtDay drops killed and eliminated seats of earlier turns", () => {
@@ -125,13 +94,13 @@ test("normalizeForm keeps a chosen topic and only fills an empty one", () => {
   assert.equal(normalizeForm({ ...vote, topic: null }, META).topic, "popil-3");
 });
 
-test("normalizeForm prunes blocks after the decision and syncs ballots to nominees", () => {
+test("normalizeForm prunes blocks after the decision and keeps stored votes", () => {
   const form = { ...sheriffForm(), decision: { period: "day", number: 3, stage: "speeches" } };
   const next = normalizeForm(form, META);
   assert.deepEqual(next.days.map((d) => d.day), [2, 3]);
   assert.deepEqual(next.days[1].votes, []);
   assert.deepEqual(next.nights.map((n) => n.night), [1, 2]);
-  assert.deepEqual(next.days[0].votes[0].map((b) => b.target), [5, 6, 8, 7, 2, 1, 10]);
+  assert.deepEqual(next.days[0].votes, form.days[0].votes);
   assert.equal(heroRole(next), "sheriff");
 });
 
@@ -160,10 +129,57 @@ test("lifted pair leaves the table after day 1", () => {
   assert.equal(aliveAtDay(form, 1).length, 10);
 });
 
-test("rounds without a single voter are not sent", () => {
-  const empty = [{ target: 10, voters: [] }, { target: 8, voters: [] }];
-  const cast = [{ target: 10, voters: [1, 2] }, { target: 8, voters: [] }];
-  const form = { ...emptyForm(), days: [{ day: 2, nominations: [{ by: 3, target: 10 }], votes: [empty, cast], eliminated: [] }] };
-  assert.deepEqual(toRequest(form).days[0].votes, [cast]);
+test("only rounds of the chain with votes are sent", () => {
+  const cast = [{ target: 10, voters: [1, 2] }];
+  const empty = [{ target: 10, voters: [] }];
+  const form = {
+    ...emptyForm(), decision: { period: "night", number: 2, stage: "night" },
+    days: [{ day: 2, nominations: [{ by: 3, target: 10 }], votes: [empty, cast], eliminated: [], liftVoters: null }],
+    nights: [{ night: 1, outcome: "killed", seat: 4, bestMove: { seats: [] } }],
+  };
+  const request = toRequest(form);
+  assert.deepEqual(request.days[0].votes, []);
+  assert.equal("liftVoters" in request.days[0], false);
+  assert.equal(request.nights[0].bestMove, null);
   assert.equal(form.days[0].votes.length, 2);
+});
+
+const NOMINEES = [{ by: 1, target: 7 }, { by: 3, target: 8 }, { by: 5, target: 2 }];
+const TIE = [{ target: 7, voters: [1, 2, 3] }, { target: 8, voters: [5, 6, 8] }, { target: 2, voters: [7, 9, 10] }];
+const voting = (votes, seat = 3) => ({
+  ...emptyForm(), heroSeat: seat, question: { type: "vote", text: "x" },
+  decision: { period: "day", number: 2, stage: "vote" },
+  nights: [{ night: 1, outcome: "killed", seat: 4 }],
+  days: [{ day: 2, nominations: NOMINEES, votes, eliminated: [], liftVoters: null }],
+});
+
+test("decisionMoment follows the rounds of the decision day", () => {
+  const leader = [{ target: 7, voters: [1, 2, 3, 5, 6] }, { target: 8, voters: [7, 8, 9] }, { target: 2, voters: [10] }];
+  assert.equal(decisionMoment(voting([])), "vote");
+  assert.equal(decisionMoment(voting([TIE])), "revote");
+  assert.equal(decisionMoment(voting([TIE, TIE])), "lift");
+  assert.equal(decisionMoment(voting([leader])), "closed");
+  assert.equal(decisionMoment(emptyForm()), null);
+  assert.deepEqual(questionTypes(META, "peaceful", voting([]).decision, "lift"), ["free"]);
+});
+
+test("raise-all is suggested at a lift for every hero role", () => {
+  for (const [seat, trueRoles] of [
+    [3, {}], [3, { sheriff: 3, don: 10, mafia: [] }], [3, { sheriff: 5, don: 3, mafia: [] }],
+    [3, { sheriff: 5, don: 10, mafia: [3, 6] }],
+  ]) {
+    const form = { ...voting([TIE, TIE], seat), trueRoles: { sheriff: null, don: null, mafia: [], ...trueRoles } };
+    assert.equal(suggestTopic(form, META), "raise-all");
+  }
+  assert.equal(suggestTopic(voting([TIE]), META), "popil-3");
+});
+
+test("the night of the holder's death allows a check without requiring it", () => {
+  const form = {
+    ...decision("day", 4, "speeches"), trueRoles: { sheriff: 5, don: 10, mafia: [] },
+    nights: [{ night: 2, outcome: "killed", seat: 5 }],
+  };
+  assert.deepEqual(checkNights(form, "sheriff"), [1]);
+  assert.deepEqual(allowedCheckNights(form, "sheriff"), [1, 2]);
+  assert.deepEqual(allowedCheckNights(form, "don"), [1, 2, 3]);
 });

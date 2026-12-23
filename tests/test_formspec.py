@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import unittest
 from pathlib import Path
 
@@ -7,6 +8,8 @@ from spotgen import config, formspec
 
 EXAMPLES = Path(config.TOOL_DIR) / "examples"
 NAMES = ("peaceful", "sheriff", "mafia", "don")
+FIXTURE = Path(config.TOOL_DIR) / "tests" / "fixtures" / "example_forms.json"
+NINE = [1, 2, 3, 5, 6, 7, 8, 9, 10]  # день 2 примера шерифа: убит 4-й
 
 
 def load(name: str) -> dict:
@@ -115,6 +118,23 @@ class VoteBeforeVoting(unittest.TestCase):
                 self.assertIn("days.2.nominations", fields(formspec.check_form(self.form(stage, [])).missing))
 
 
+class DonFoundSheriff(unittest.TestCase):
+    def missing(self, don_seat):
+        base = form_of("sheriff")
+        sheriff = base["trueRoles"]["sheriff"]
+        form = {
+            **base, "decision": {"period": "night", "number": 3, "stage": "night"},
+            "donChecks": [{"night": 1, "seat": sheriff if don_seat == "sheriff" else don_seat, "result": "notSheriff" if don_seat != "sheriff" else "sheriff"}],
+        }
+        return [i.message for i in formspec.check_form(form).missing if i.field == "donChecks"]
+
+    def test_later_checks_are_optional_once_found(self):
+        self.assertEqual(self.missing("sheriff"), [])
+
+    def test_later_checks_stay_required_until_found(self):
+        self.assertEqual(len(self.missing(3)), 1)
+
+
 class HeroRole(unittest.TestCase):
     def test_roles_by_seat(self):
         form = form_of("sheriff")
@@ -208,6 +228,145 @@ class Meta(unittest.TestCase):
         self.assertTrue(data["topics"])
         self.assertEqual(data["questionTypes"]["sheriff/night/night"], ["check", "free"])
         self.assertIn("check", data["questionDefaults"])
+
+
+def ballots(**votes) -> list:
+    return [{"target": int(k[1:]), "voters": v} for k, v in votes.items()]
+
+
+THREE = ballots(s2=[1, 2, 3], s7=[5, 6, 7], s8=[8, 9, 10])
+LEADER = ballots(s2=[1, 2, 3, 5, 6], s7=[7, 8, 9], s8=[10])
+
+
+def day_form(votes, stage=None, lift=None, out=(), nominees=(2, 7, 8), **extra) -> dict:
+    """День 2 на девятерых; `stage` — день решения, иначе решение в ночь 2."""
+    base = form_of("sheriff")
+    day = {
+        "day": 2, "nominations": [{"by": by, "target": t} for by, t in zip((1, 3, 6, 9), nominees)],
+        "votes": votes, "eliminated": [{"seat": s, "how": "voted"} for s in out],
+    }
+    if lift is not None:
+        day["liftVoters"] = lift
+    decision = {"period": "day", "number": 2, "stage": stage} if stage else {"period": "night", "number": 2, "stage": "night"}
+    kind = "free" if stage else "check"
+    return {
+        **base, "topic": "raise-all", "decision": decision, "question": {"type": kind, "text": "Как?"},
+        "days": [day], "nights": [{"night": 1, "outcome": "killed", "seat": 4}], "speechTags": [], "tableFacts": [],
+        "sheriffChecks": base["sheriffChecks"][:1], "donChecks": base["donChecks"][:1], "agreement": [],
+        **extra,
+    }
+
+
+def found(form) -> set:
+    check = formspec.check_form(form)
+    return {(i.field, i.code) for i in (*check.missing, *check.errors)}
+
+
+class ExampleForms(unittest.TestCase):
+    """Формы примеров, которые читают тесты страницы."""
+
+    def test_fixture_matches_the_converter(self):
+        fresh = {name: form_of(name) for name in NAMES}
+        if os.environ.get("UPDATE_FIXTURES") == "1":
+            FIXTURE.write_text(json.dumps(fresh, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual(
+            json.loads(FIXTURE.read_text(encoding="utf-8")), fresh,
+            "обнови: UPDATE_FIXTURES=1 python3 -m unittest tests.test_formspec",
+        )
+
+
+class VoteDays(unittest.TestCase):
+    def test_rounds_and_lift_survive_the_round_trip(self):
+        for lift, out in (([], ()), (NINE[:5], (2, 7, 8))):
+            with self.subTest(lift):
+                form = day_form([THREE, THREE], lift=lift, out=out)
+                back, _ = formspec.strict_to_form(formspec.form_to_strict(form))
+                self.assertEqual(back["days"][0]["votes"], [THREE, THREE])
+                self.assertEqual(back["days"][0]["liftVoters"], lift)
+                self.assertEqual(found(form), set())
+
+    def test_gaps_name_their_field(self):
+        for name, form, field in (
+            ("no rounds", day_form([]), "days.2.votes"),
+            ("empty round in the middle", day_form([[], THREE]), "days.2.votes"),
+            ("incomplete", day_form([THREE[:1]]), "days.2.votes"),
+            ("revote needed", day_form([THREE]), "days.2.votes"),
+            ("lift unknown", day_form([THREE, THREE]), "days.2.lift"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(found(form), {(field, "FORM_MISSING")})
+
+    def test_errors_name_their_field(self):
+        for name, form, expected in (
+            ("wrong out", day_form([LEADER], out=(7,)), ("days.2.eliminated", "VOTED_MISMATCH")),
+            ("extra lift", day_form([LEADER], lift=[], out=(2,)), ("days.2.lift", "LIFT_UNEXPECTED")),
+            ("not nominated", day_form([LEADER], nominees=(2, 7), out=(2,)), ("days.2.votes", "VOTE_CANDIDATES")),
+            ("closed", day_form([LEADER], stage="vote"), ("days.2.votes", "DAY_CLOSED")),
+            ("lift already voted", day_form([THREE, THREE], stage="vote", lift=[]), ("days.2", "FORM_AFTER_DECISION")),
+        ):
+            with self.subTest(name):
+                self.assertIn(expected, found(form))
+
+    def test_lift_passes_the_full_check(self):
+        """Полная проверка запускает check.mjs: порог `checkLifts` совпадает с нашим."""
+        for voters, out in ((NINE[:4], ()), (NINE[:5], (2, 7, 8))):
+            with self.subTest(len(voters)):
+                check = formspec.check_form(day_form([THREE, THREE], lift=voters, out=out))
+                self.assertEqual((check.missing, check.errors), ((), ()))
+
+    def test_decision_day_revote_and_lift(self):
+        for rounds in ([], [THREE], [THREE, THREE]):
+            with self.subTest(len(rounds)):
+                self.assertEqual(found(day_form(rounds, stage="vote")), set())
+
+    def test_two_targets_and_self_target(self):
+        vote = {"type": "vote", "text": "В кого?"}
+        two = formspec.check_form(day_form([], stage="vote", nominees=(2, 7), question=vote))
+        self.assertEqual((two.missing, two.errors, two.warnings), ((), (), ()))
+        own = formspec.check_form(day_form([], stage="vote", nominees=(5, 7), question=vote))
+        self.assertIn(("question", "SELF_TARGET"), {(w.field, w.code) for w in own.warnings})
+
+
+class TableFacts(unittest.TestCase):
+    def test_facts_have_exact_fields(self):
+        night = lambda **kw: [{"night": 1, "outcome": "killed", "seat": 4, **kw}]  # noqa: E731
+        base = day_form([LEADER], out=(2,))
+        for name, changes, expected in (
+            ("victim out", {"nights": [*night(), {"night": 2, "outcome": "killed", "seat": 4}],
+                            "decision": {"period": "night", "number": 3, "stage": "night"}},
+             ("nights.2", "NIGHT_VICTIM_OUT")),
+            ("hero out", {"heroSeat": 4}, ("heroSeat", "HERO_OUT")),
+            ("fouls", {"fouls": {"3": 4}}, ("fouls", "FOULS_NOT_REMOVED")),
+            ("best move size", {"nights": night(bestMove={"seats": [1, 2]})}, ("nights.1", "BEST_MOVE_SIZE")),
+            ("speaker out", {"speechTags": [{"day": 2, "speaker": 4, "tag": "vague"}]},
+             ("days.2.speeches", "SPEAKER_OUT")),
+            ("schema in a day", {"days": [{**base["days"][0], "nominations": [{"by": 11, "target": 2}]}]},
+             ("days.2.nominations", "FORM_SCHEMA")),
+        ):
+            with self.subTest(name):
+                self.assertIn(expected, found({**base, **changes}))
+
+    def test_day_facts(self):
+        base = day_form([LEADER], out=(2,))
+        day = base["days"][0]
+        for name, changes, expected in (
+            ("removed and voted", {"eliminated": [*day["eliminated"], {"seat": 2, "how": "removed"}]},
+             ("days.2.eliminated", "ELIMINATED_TWICE")),
+            ("twice", {"nominations": [*day["nominations"], {"by": 1, "target": 3}]},
+             ("days.2.nominations", "NOMINATION_TWICE")),
+            ("out", {"nominations": [*day["nominations"], {"by": 4, "target": 3}]},
+             ("days.2.nominations", "ACTOR_OUT")),
+        ):
+            with self.subTest(name):
+                self.assertIn(expected, found({**base, "days": [{**day, **changes}]}))
+
+    def test_one_best_move_per_game(self):
+        best = {"seats": [1, 2, 3]}
+        form = day_form([LEADER], out=(2,), decision={"period": "night", "number": 3, "stage": "night"}, nights=[
+            {"night": 1, "outcome": "killed", "seat": 4, "bestMove": best},
+            {"night": 2, "outcome": "killed", "seat": 3, "bestMove": best},
+        ])
+        self.assertIn(("nights.2", "BEST_MOVE_TWICE"), found(form))
 
 
 if __name__ == "__main__":

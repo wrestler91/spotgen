@@ -4,3 +4,4 @@ knowledge/*
 runs/
 __pycache__/
 *.tmp
+docs/

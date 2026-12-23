@@ -111,12 +111,17 @@ def post_normalize(state: WebState, body: dict) -> Reply:
 
 # --- анализ ------------------------------------------------------------------------------
 
+REPLAY_FROM_PLAYER = ("FLAT_GRADES", "NO_BEST_OPTION")
+
+
 def _keep_run(err: SpotgenError, run: RunLog, resume: bool = False) -> SpotgenError:
     """Каталог запуска остаётся; в последней ошибке сказано, где он и как продолжить."""
     hint = f" Каталог запуска: {run.path}."
+    *rest, last = err.issues
     if resume and (run.path / "world.json").is_file():
         hint += f" Продолжить: python3 -m spotgen analyze {run.path / 'world.json'} --resume {run.path}"
-    *rest, last = err.issues
+        if last.code in REPLAY_FROM_PLAYER:  # иначе resume читает прежние ответы и даёт ту же ошибку
+            hint += " --from player"
     return type(err)(*rest, Issue(last.code, last.message + hint, last.file))
 
 

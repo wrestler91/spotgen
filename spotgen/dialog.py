@@ -7,6 +7,8 @@ import sys
 from typing import Callable
 
 from .completeness import MissingItem
+from .day_votes import seats_text
+from .timeline import leaders, log_moment
 from .world import World
 
 Ask = Callable[[str], str]
@@ -204,12 +206,24 @@ def parse_seat(answer: str) -> int:
     return _seat_no(answer.strip())
 
 
-def _fill_partial(event: dict, ask: Ask) -> bool:
+def _round_label(log: list[dict], event: dict) -> str:
+    """Чем круги одного дня различаются в вопросе."""
+    day = event["day"]
+    rounds = [e for e in log if e["type"] == "vote" and e["day"] == day]
+    index = next(i for i, e in enumerate(rounds) if e is event)
+    previous = rounds[index - 1].get("ballots") if index else None
+    tied = leaders(previous) if previous else ()
+    if len(tied) > 1:
+        return f"День {day}, переголосование между {seats_text(tied)}"
+    return f"День {day}, круг {index + 1}"
+
+
+def _fill_partial(event: dict, label: str, ask: Ask) -> bool:
     """Достраивает бюллетень «все кроме»: спрашивает только про исключённых."""
     partial = event.pop("_partial")
     ballots = {partial["target"]: list(partial["voters"])}
     for voter in partial["missing"]:
-        target = _ask_until(ask, f"День {event['day']}: за кого голосовал {voter}? (номер места): ", parse_seat)
+        target = _ask_until(ask, f"{label}: за кого голосовал {voter}? (номер места): ", parse_seat)
         if target is None:
             event["_partial"] = partial
             return False
@@ -221,16 +235,34 @@ def _fill_partial(event: dict, ask: Ask) -> bool:
 def fill_ballots(raw: dict, ask: Ask) -> dict | None:
     """Спрашивает голоса для голосований без бюллетеня. None — пользователь прервал."""
     out = copy.deepcopy(raw)
-    for event in out["situation"]["publicLog"]:
-        if event["type"] == "vote" and event.get("ballots") is None and "_partial" in event:
-            if not _fill_partial(event, ask):
+    log = out["situation"]["publicLog"]
+    for event in log:
+        if event["type"] != "vote" or event.get("ballots") is not None:
+            continue
+        label = _round_label(log, event)
+        if "_partial" in event:
+            if not _fill_partial(event, label, ask):
                 return None
-        elif event["type"] == "vote" and event.get("ballots") is None:
-            ballots = _ask_until(ask, f"День {event['day']}: кто за кого голосовал? (пример: 7: 2 3 5; 8: 4 6): ", parse_ballots)
-            if ballots is None:
-                return None
-            event["ballots"] = ballots
+            continue
+        ballots = _ask_until(ask, f"{label}: кто за кого голосовал? (пример: 7: 2 3 5; 8: 4 6): ", parse_ballots)
+        if ballots is None:
+            return None
+        event["ballots"] = ballots
+    _fit_to_lift(out["situation"])
     return out
+
+
+def _fit_to_lift(situation: dict) -> None:
+    """После ввода голосов момент может стать подъёмом: вопрос `vote` там не поддержан."""
+    from .normalizer import fit_question
+
+    phase, question = situation.get("phase"), situation.get("question")
+    if not phase or not question or log_moment(situation["publicLog"], phase)[0] != "lift":
+        return
+    notes: list[str] = []
+    situation["question"] = fit_question(question, phase, situation["hero"]["role"], notes, "lift")
+    for note in notes:
+        print(note, file=sys.stderr)
 
 
 def fill_phase(raw: dict, ask: Ask) -> dict | None:

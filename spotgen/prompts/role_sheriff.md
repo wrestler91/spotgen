@@ -12,7 +12,7 @@ $compass
 Для деталей можно искать в `book/INDEX.md` и `rules-full.md` (инструменты Read/Grep/Glob), не больше трёх глав на решение.
 
 Места, для которых нужно решение: $seats
-Что можно прогнозировать (поле publicBehavior по каждому месту): $horizon
+Что можно прогнозировать (поле publicBehavior по каждому месту): $horizon$moment
 - `nominate`, `vote` — номер живого места или null; `stance` — список {tag: accuses|defends, seat}.
 - Приватные действия (`privateAction`: shoot, check, claim) видишь только ты; на стол они не попадают.
 

@@ -8,9 +8,11 @@ from jsonschema import Draft7Validator
 
 from . import config
 from .completeness import MissingItem
+from .day_votes import day_findings
 from .errors import Issue, SpotgenError
 from .normalizer import derive_seats
 from .preflight import SUPPORT, preflight
+from .timeline import alive_in_log, votes_needed
 from .world import parse_world
 
 SEAT = {"type": "integer", "minimum": 1, "maximum": 10}
@@ -27,10 +29,17 @@ MISSING_PATHS = {
     "world.trueRoles": "trueRoles", "world.sheriffChecks": "sheriffChecks",
     "world.donChecks": "donChecks", "world.agreement": "agreement",
 }
-QUESTION_CODES = frozenset({"QUESTION_UNSUPPORTED", "TOO_FEW_TARGETS", "LEAK_ROLE", "LEAK_ROLE_WEAK", "AGREEMENT_NOT_IN_HINT"})
+QUESTION_CODES = frozenset({"QUESTION_UNSUPPORTED", "TOO_FEW_TARGETS", "LEAK_ROLE", "LEAK_ROLE_WEAK", "AGREEMENT_NOT_IN_HINT", "SELF_TARGET"})
 # Поля, без которых строгий вход не собрать: пока их нет, preflight не запускается.
 STRUCTURAL = ("heroSeat", "decision", "split")
-LIFT_MAJORITY = 6  # больше половины стола из 10, как FIRST_DAY_LIFT в scripts/lib/integrity.js
+LIFT_MAJORITY = votes_needed(10)  # как FIRST_DAY_LIFT в scripts/lib/integrity.js
+LIFT_QUESTION_TEXT = "Голосуете за подъём?"
+BEST_MOVE_SIZE = 3
+MAX_FOULS = 4
+# часть дня в пути схемы -> поле страницы
+DAY_PARTS = {
+    "nominations": "nominations", "votes": "votes", "eliminated": "eliminated", "liftVoters": "lift",
+}
 
 
 def _obj(properties: dict, required: tuple[str, ...] = ()) -> dict:
@@ -74,6 +83,7 @@ FORM_SCHEMA = {
             "day": {"type": "integer", "minimum": 2, "maximum": 20},
             "nominations": {"type": "array", "items": _obj({"by": SEAT, "target": SEAT}, ("by", "target"))},
             "votes": {"type": "array", "items": {"type": "array", "items": _BALLOT}},
+            "liftVoters": _nullable({"type": "array", "items": SEAT, "uniqueItems": True}),
             "eliminated": {"type": "array", "items": _obj(
                 {"seat": SEAT, "how": {"enum": ["voted", "removed"]}}, ("seat", "how"))},
         }, ("day",))},
@@ -169,6 +179,10 @@ def _day_events(day: dict) -> list[dict]:
         {"type": "vote", "day": number, "ballots": [{"target": b["target"], "voters": list(b["voters"])} for b in rnd]}
         for rnd in day.get("votes") or () if rnd
     ]
+    lift = day.get("liftVoters")
+    # незаполненный последний круг не пишется: голоса за подъём не должны достаться предыдущему
+    if lift is not None and day.get("votes") and day["votes"][-1]:
+        events[-1]["liftVoters"] = sorted(lift)
     events += [{"type": "eliminated", "day": number, "seat": e["seat"], "how": e["how"]}
                for e in day.get("eliminated") or ()]
     return events
@@ -294,6 +308,8 @@ def strict_to_form(strict: dict, expected_role: str | None = None) -> tuple[dict
             day_of(e["day"])["nominations"].append({"by": e["by"], "target": e["target"]})
         elif kind == "vote":
             day_of(e["day"])["votes"].append(_vote_round(e, notes))
+            if "liftVoters" in e:
+                day_of(e["day"])["liftVoters"] = list(e["liftVoters"])
         elif kind == "eliminated" and e["day"] == 1:
             lifted.add(e["seat"])
         elif kind == "eliminated":
@@ -332,10 +348,25 @@ def _missing(field: str, message: str, example: str = "") -> FieldIssue:
     return _issue(field, "FORM_MISSING", message, example)
 
 
+def _schema_field(form: dict, path: list) -> str:
+    """Поле ошибки схемы; внутри дня и ночи — по номеру из самого элемента."""
+    if not path:
+        return "form"
+    head = str(path[0])
+    if head not in ("days", "nights") or len(path) < 2:
+        return head
+    item = form[head][path[1]]
+    number = item.get("day" if head == "days" else "night") if isinstance(item, dict) else None
+    if not isinstance(number, int):
+        return head
+    part = DAY_PARTS.get(path[2]) if head == "days" and len(path) > 2 else None
+    return f"{head}.{number}.{part}" if part else f"{head}.{number}"
+
+
 def _schema_errors(form: dict) -> list[FieldIssue]:
     found = sorted(Draft7Validator(FORM_SCHEMA).iter_errors(form), key=lambda e: list(e.path))
     return [
-        _issue(str(e.path[0]) if e.path else "form", "FORM_SCHEMA", f"/{'/'.join(map(str, e.path))}: {e.message}"[:300])
+        _issue(_schema_field(form, list(e.path)), "FORM_SCHEMA", f"/{'/'.join(map(str, e.path))}: {e.message}"[:300])
         for e in found
     ]
 
@@ -348,14 +379,54 @@ def _required_range(decision: dict) -> tuple[range, range]:
     return range(2, number + 1), range(1, number)
 
 
-def _day_gaps(day: dict | None, number: int) -> list[FieldIssue]:
-    gaps = []
-    if not (day and day.get("nominations")):
-        gaps.append(_missing(f"days.{number}.nominations", f"День {number}: не указаны выставления", "2>5"))
-    rounds = (day or {}).get("votes") or []
-    if not rounds or any(not rnd for rnd in rounds):
-        gaps.append(_missing(f"days.{number}.votes", f"День {number}: не указаны голоса", "5: 2, 3, 8"))
-    return gaps
+def _nomination_gaps(day: dict | None, number: int) -> list[FieldIssue]:
+    if day and day.get("nominations"):
+        return []
+    return [_missing(f"days.{number}.nominations", f"День {number}: не указаны выставления", "2>5")]
+
+
+def _after_decision(form: dict, day: dict) -> bool:
+    """В дне записано то, что ещё не произошло к моменту решения."""
+    decision = form["decision"]
+    number, last = day["day"], decision["number"]
+    if number > last:
+        return True
+    if number != last or decision["period"] != "day":
+        return False
+    return bool(
+        day.get("eliminated") or day.get("liftVoters") is not None
+        or (decision["stage"] != "vote" and day.get("votes"))
+    )
+
+
+def _vote_checks(form: dict) -> tuple[list[FieldIssue], list[FieldIssue]]:
+    """(пропуски, ошибки) голосований по общей проверке `day_findings`."""
+    decision = form.get("decision")
+    if not decision:
+        return [], []
+    days = _by_number(form.get("days"), "day")
+    finished = list(_required_range(decision)[0])
+    checked = [(n, True) for n in finished]
+    if decision["period"] == "day" and decision["stage"] == "vote":
+        number = decision["number"]
+        if not _after_decision(form, days.get(number) or {"day": number}):
+            checked.append((number, False))
+    log = _public_log(form)
+    gaps: list[FieldIssue] = []
+    errors: list[FieldIssue] = []
+    for number, final in checked:
+        rounds = (days.get(number) or {}).get("votes") or []
+        # пустой круг перед заполненным сдвинул бы нумерацию: `_day_events` его не пишет
+        if any(not rnd and any(rounds[i + 1:]) for i, rnd in enumerate(rounds)):
+            gaps.append(_missing(f"days.{number}.votes", f"День {number}: не указаны голоса", "5: 2, 3, 8"))
+            continue
+        for found in day_findings(log, number, final):
+            field = f"days.{number}.{found.part}"
+            if found.kind == "gap":
+                gaps.append(_missing(field, found.message))
+            else:
+                errors.append(_issue(field, found.code, found.message))
+    return gaps, errors
 
 
 def _night_gaps(night: dict | None, number: int) -> list[FieldIssue]:
@@ -389,7 +460,7 @@ def _form_missing(form: dict) -> list[FieldIssue]:
     days, nights = _by_number(form.get("days"), "day"), _by_number(form.get("nights"), "night")
     need_days, need_nights = _required_range(decision)
     for number in need_days:
-        gaps += _day_gaps(days.get(number), number)
+        gaps += _nomination_gaps(days.get(number), number)
     for number in need_nights:
         gaps += _night_gaps(nights.get(number), number)
     asks_vote = (question or {}).get("type") == "vote"
@@ -403,7 +474,8 @@ def _form_missing(form: dict) -> list[FieldIssue]:
 def _has_content(item: dict | None) -> bool:
     if not item:
         return False
-    return any(item.get(k) for k in ("nominations", "votes", "eliminated", "outcome"))
+    return item.get("liftVoters") is not None or any(
+        item.get(k) for k in ("nominations", "votes", "eliminated", "outcome"))
 
 
 def _lift_errors(split: dict | None) -> list[FieldIssue]:
@@ -417,6 +489,75 @@ def _lift_errors(split: dict | None) -> list[FieldIssue]:
     return []
 
 
+def _nomination_errors(number: int, day: dict, alive: set[int]) -> list[FieldIssue]:
+    field = f"days.{number}.nominations"
+    errors, authors = [], set()
+    for nomination in day.get("nominations") or ():
+        by, target = nomination["by"], nomination["target"]
+        if by in authors:
+            errors.append(_issue(field, "NOMINATION_TWICE", f"День {number}: игрок {by} выставляет дважды"))
+        authors.add(by)
+        if by not in alive or target not in alive:
+            errors.append(_issue(field, "ACTOR_OUT", f"День {number}: выставление {by} → {target} с выбывшим местом"))
+    return errors
+
+
+def _removal_errors(number: int, day: dict, alive: set[int]) -> list[FieldIssue]:
+    entries = day.get("eliminated") or ()
+    voted = {e["seat"] for e in entries if e["how"] == "voted"}
+    return [
+        _issue(
+            f"days.{number}.eliminated", "ELIMINATED_TWICE",
+            f"День {number}: игрок {e['seat']} уже выбывает. Удаление ведущим — это «после голосования этого дня»",
+        )
+        for e in entries if e["how"] == "removed" and (e["seat"] in voted or e["seat"] not in alive)
+    ]
+
+
+def _table_errors(form: dict) -> list[FieldIssue]:
+    """Факты о составе стола с точным полем: иначе их вернул бы check.mjs на поле `form`."""
+    log = _public_log(form)
+    errors: list[FieldIssue] = []
+    for number, day in _by_number(form.get("days"), "day").items():
+        alive = set(alive_in_log(log, number))
+        errors += _nomination_errors(number, day, alive) + _removal_errors(number, day, alive)
+    for tag in form.get("speechTags") or ():
+        if tag["speaker"] not in alive_in_log(log, tag["day"]):
+            errors.append(_issue(
+                f"days.{tag['day']}.speeches", "SPEAKER_OUT",
+                f"День {tag['day']}: говорит выбывший {tag['speaker']}",
+            ))
+    best_moves = 0
+    for number, night in sorted(_by_number(form.get("nights"), "night").items()):
+        if night.get("outcome") != "killed" or night.get("seat") is None:
+            continue
+        gone = any(
+            (e["type"] == "eliminated" and e["day"] <= number) or (e["type"] == "killed" and e["night"] < number)
+            for e in log if e.get("seat") == night["seat"]
+        )
+        if gone:
+            errors.append(_issue(
+                f"nights.{number}", "NIGHT_VICTIM_OUT",
+                f"Ночь {number}: игрок {night['seat']} уже выбыл к этой ночи",
+            ))
+        if best := night.get("bestMove"):
+            best_moves += 1
+            if len(set(best["seats"])) != BEST_MOVE_SIZE:
+                errors.append(_issue(
+                    f"nights.{number}", "BEST_MOVE_SIZE", f"Ночь {number}: в лучшем ходе ровно три разных места",
+                ))
+            if best_moves > 1:
+                errors.append(_issue(f"nights.{number}", "BEST_MOVE_TWICE", "Лучший ход может быть только один"))
+    seats = {s["n"]: s["status"] for s in derive_seats(log)}
+    hero = form.get("heroSeat")
+    if hero is not None and seats[hero] != "alive":
+        errors.append(_issue("heroSeat", "HERO_OUT", f"Герой на месте {hero} уже выбыл из игры"))
+    for seat, count in (form.get("fouls") or {}).items():
+        if count == MAX_FOULS and seat.isdigit() and seats.get(int(seat)) != "removed":
+            errors.append(_issue("fouls", "FOULS_NOT_REMOVED", f"Игрок {seat}: 4 фола — это удаление"))
+    return errors
+
+
 def _form_errors(form: dict) -> list[FieldIssue]:
     errors = _lift_errors(form.get("split"))
     nights = _by_number(form.get("nights"), "night")
@@ -426,11 +567,7 @@ def _form_errors(form: dict) -> list[FieldIssue]:
     if decision:
         last_day = decision["number"]
         for number, day in _by_number(form.get("days"), "day").items():
-            late = number > last_day or (
-                number == last_day and decision["period"] == "day"
-                and (day.get("eliminated") or (decision["stage"] != "vote" and day.get("votes")))
-            )
-            if late and _has_content(day):
+            if number >= last_day and _after_decision(form, day) and _has_content(day):
                 errors.append(_issue(f"days.{number}", "FORM_AFTER_DECISION", f"День {number} идёт после момента решения"))
         for number, night in nights.items():
             if number >= decision["number"] and _has_content(night):
@@ -475,8 +612,9 @@ def check_form(form: dict) -> FormCheck:
     errors = _schema_errors(form)
     if errors:
         return FormCheck(None, (), tuple(errors), ())
-    missing = _form_missing(form)
-    errors = _form_errors(form)
+    vote_gaps, vote_errors = _vote_checks(form)
+    missing = _form_missing(form) + vote_gaps
+    errors = _form_errors(form) + vote_errors + _table_errors(form)
     structural = any(m.field in STRUCTURAL or m.field.startswith(("days.", "nights.")) for m in missing)
     if errors or structural:
         return FormCheck(None, _dedupe(missing), _dedupe(errors), ())
@@ -521,7 +659,7 @@ def meta() -> dict:
     return {
         "topics": [{k: t[k] for k in ("role", "slug", "title", "summary")} for t in topics],
         "tags": [{"id": t["id"], "args": t["args"], "text": t["text"]} for t in tags],
-        "questionDefaults": DEFAULT_QUESTION_TEXT,
+        "questionDefaults": {**DEFAULT_QUESTION_TEXT, "lift": LIFT_QUESTION_TEXT},
         "questionTypes": _support_table(),
         "roles": list(config.ROLES),
         "maxTextBytes": config.MAX_INPUT_BYTES,

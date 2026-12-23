@@ -1,13 +1,16 @@
 import io
 import json
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 from spotgen import config, formspec
-from spotgen.server import security
+from spotgen.errors import SpotgenError
+from spotgen.server import routes, security
 from spotgen.server.app import Server
 from spotgen.server.security import RequestError
 from spotgen.server.static import build_routes
@@ -61,6 +64,19 @@ class StaticRoutes(unittest.TestCase):
             self.assertNotIn(path, routes)
         for path in ("/", "/js/main.js", "/site/css/tokens.css"):
             self.assertIn(path, routes)
+
+
+class KeepRun(unittest.TestCase):
+    def hint(self, code: str) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "world.json").write_text("{}", encoding="utf-8")
+            err = routes._keep_run(SpotgenError.of(code, "x"), SimpleNamespace(path=Path(folder)), resume=True)
+        return err.issues[-1].message
+
+    def test_from_player_only_for_equal_or_weak_grades(self):
+        for code in ("FLAT_GRADES", "NO_BEST_OPTION"):
+            self.assertTrue(self.hint(code).endswith("--from player"), code)
+        self.assertNotIn("--from", self.hint("LLM_USAGE_LIMIT"))
 
 
 class LiveServer(unittest.TestCase):

@@ -1,0 +1,50 @@
+/* Вкладка «Результат» и ход задач. Цвета и размеры — только из tokens.css. */
+/* --- прогресс --- */
+.progress-stage { margin: 0 0 var(--space-2); color: var(--focus); font-family: var(--font-body); font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 0.08em; }
+.bar { width: 100%; height: 0.6rem; border: 0; border-radius: var(--radius-panel); overflow: hidden; background: var(--tab-track); accent-color: var(--focus); }
+.bar::-webkit-progress-bar { background: var(--tab-track); }
+.bar::-webkit-progress-value { background: var(--focus); transition: width var(--duration-normal); }
+.bar::-moz-progress-bar { background: var(--focus); }
+.progress-count { margin: var(--space-1) 0 0; color: var(--ink-soft); font-size: var(--text-sm); }
+.progress-error-title { margin: 0 0 var(--space-2); color: var(--danger); }
+.progress-error { margin: 0 0 var(--space-1); }
+
+.job-view, .result-step:not(:empty), .result-error { margin-bottom: var(--space-3); }
+.spinner {
+  display: inline-block; width: 1.5rem; height: 1.5rem; margin-bottom: var(--space-2);
+  border: 3px solid var(--rule); border-top-color: var(--ink); border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+}
+
+/* --- ответ агентов --- */
+.option-list { display: grid; gap: var(--space-3); margin: var(--space-3) 0; }
+.option { min-width: 0; overflow-wrap: anywhere; padding: var(--space-3) var(--space-4); background: var(--input); border: 1px solid var(--rule); border-left: 4px solid var(--control-border); border-radius: var(--radius-control); }
+.option-best { border-left-color: var(--grade-best); }
+.option-ok { border-left-color: var(--grade-ok); }
+.option-slip { border-left-color: var(--grade-slip); }
+.option-err { border-left-color: var(--grade-err); }
+.option-blunder { border-left-color: var(--grade-blunder); }
+.option-head { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
+.grade { padding: 0 var(--space-2); border-radius: var(--radius-tag); background: var(--tab-track); font-family: var(--font-body); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; }
+.grade-best { color: var(--grade-best); }
+.grade-ok { color: var(--grade-ok); }
+.grade-slip { color: var(--grade-slip); }
+.grade-err { color: var(--grade-err); }
+.grade-blunder { color: var(--grade-blunder); }
+.option-chosen { color: var(--focus); font-size: var(--text-sm); }
+.option-line { margin: var(--space-1) 0 0; }
+.option-why { color: var(--ink-soft); }
+.explanation { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: var(--space-3) 0; }
+.explanation dt { color: var(--ink-soft); font-family: var(--font-body); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; }
+.explanation dd { margin: 0; }
+
+/* --- отзыв --- */
+.prompt { margin: var(--space-3) 0 var(--space-2); font-weight: 600; }
+.preview { max-height: 22rem; overflow: auto; margin: var(--space-3) 0; padding: var(--space-3); background: var(--input); border: 1px solid var(--rule); border-radius: var(--radius-control); white-space: pre-wrap; font-family: var(--font-body); font-size: var(--text-sm); }
+.actions-inline { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0; }
+.btn-score { min-width: 3rem; }
+.outcome { margin: var(--space-3) 0; color: var(--grade-best); }

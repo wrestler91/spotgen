@@ -1,12 +1,10 @@
-import { apiPost } from "./api.js";
+// Отзыв под ответом. Состояние диалога держит сервер, страница только рисует.
 import { button, el, textArea } from "./dom.js";
-import { showError, watchJob } from "./progress.js";
 import { FEEDBACK } from "./strings.js";
 
 const SCORES = [1, 2, 3, 4, 5];
 const TOP_SCORE = 5;
 
-// ctx: {panel, progress, onChange(state)}; состояние показа держит сервер, страница только рисует.
 function promptText(ask) {
   return (FEEDBACK.prompts[ask.key] ?? "").replace("{detail}", ask.detail);
 }
@@ -23,23 +21,23 @@ function controls(ask, send) {
   return row;
 }
 
-function textControls(ask, send) {
-  const area = textArea("", ask.required ? "" : FEEDBACK.emptyOk, () => {}, "feedback-text", 5);
+// Набранный ответ живёт в состоянии страницы: перерисовка вкладки его не теряет.
+function textControls(ask, handlers) {
+  const area = textArea(handlers.draft, ask.required ? "" : FEEDBACK.emptyOk, handlers.onDraft, "feedback-text", 5);
   const row = el("div", "actions-inline");
-  row.append(button(FEEDBACK.send, () => send(area.value), "btn btn-primary", "answer-send"));
+  row.append(button(FEEDBACK.send, () => handlers.send(area.value), "btn btn-primary", "answer-send"));
   return [area, row];
 }
 
-function renderAsk(panel, ask, error, handlers) {
+export function renderAsk(container, ask, error, handlers) {
   const body = [];
   if (ask.preview) body.push(el("pre", "preview", ask.preview));
   body.push(el("p", "prompt", promptText(ask)));
-  if (ask.kind === "text") body.push(...textControls(ask, handlers.send));
+  if (ask.kind === "text") body.push(...textControls(ask, handlers));
   else body.push(controls(ask, handlers.send));
   if (error) body.push(el("p", "notice-inline", error));
   body.push(button(FEEDBACK.cancel, handlers.cancel, "btn btn-quiet", "feedback-cancel"));
-  panel.replaceChildren(el("h2", "panel-title", FEEDBACK.title), ...body);
-  panel.querySelector(".panel-title").id = "feedback-heading";
+  container.append(el("h2", "panel-title", FEEDBACK.title), ...body);
 }
 
 function outcomeText(outcome) {
@@ -47,33 +45,15 @@ function outcomeText(outcome) {
   return outcome.outcome === "skipped" ? FEEDBACK.skipped : FEEDBACK.cancelled;
 }
 
-export function renderStart(panel, canStart, handlers) {
-  panel.hidden = !canStart;
-  if (!canStart) return;
+export function renderStart(container, handlers) {
   const row = el("div", "actions-inline");
   row.append(button(FEEDBACK.start, handlers.start, "btn btn-primary", "feedback-start"), button(FEEDBACK.skip, handlers.skip, "btn btn-quiet", "feedback-skip"));
-  panel.replaceChildren(el("h2", "panel-title", FEEDBACK.title), row);
-  panel.querySelector(".panel-title").id = "feedback-heading";
+  container.append(el("h2", "panel-title", FEEDBACK.title), row);
 }
 
-export function renderOutcome(panel, outcome, canRestart, handlers) {
-  panel.hidden = false;
-  const items = [el("h2", "panel-title", FEEDBACK.title), el("p", "outcome", outcomeText(outcome))];
-  if (outcome.outcome === "cancelled" && canRestart) items.push(button(FEEDBACK.back, handlers.start, "btn", "feedback-back"));
-  panel.replaceChildren(...items);
-  panel.querySelector(".panel-title").id = "feedback-heading";
-}
-
-// Запускает действие на сервере, ждёт задачу и отдаёт её результат.
-export async function runStep(path, body, progress) {
-  const reply = await apiPost(path, body);
-  if (!reply.ok) {
-    showError(progress, reply.issues);
-    return null;
+export function renderOutcome(container, outcome, canRestart, handlers) {
+  container.append(el("h2", "panel-title", FEEDBACK.title), el("p", "outcome", outcomeText(outcome)));
+  if (outcome.outcome === "cancelled" && canRestart) {
+    container.append(button(FEEDBACK.back, handlers.start, "btn", "feedback-back"));
   }
-  if (!reply.data.job) return reply.data;
-  const job = await watchJob(progress);
-  return job.status === "done" ? job.result : null;
 }
-
-export { renderAsk };

@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from .errors import Issue, SpotgenError
-from .timeline import living, nominees_today, spoken_today
+from .timeline import day_moment, living, nominees_today, spoken_today, vote_candidates
 from .world import World, role_at
 
 STANCE_TAGS = ("accuses", "defends")
-PROJECTED_FIELDS = ("nominate", "vote", "stance")
+PROJECTED_FIELDS = ("nominate", "vote", "stance", "lift")
+LIFT_VALUES = ("for", "against")
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class Horizon:
     stance_seats: frozenset[int]
     vote_seats: frozenset[int]
     vote_targets: frozenset[int] | None  # None — любое живое место
+    lift_seats: frozenset[int] = frozenset()
 
 
 def horizon(world: World) -> Horizon:
@@ -26,7 +28,9 @@ def horizon(world: World) -> Horizon:
     if period == "night":
         return Horizon(frozenset(), alive, frozenset(), None)
     if stage == "vote":
-        return Horizon(frozenset(), frozenset(), alive, frozenset(nominees_today(world)))
+        if day_moment(world) == "lift":
+            return Horizon(frozenset(), frozenset(), frozenset(), None, alive)
+        return Horizon(frozenset(), frozenset(), alive, frozenset(vote_candidates(world)))
     yet = alive - spoken_today(world)
     # вопрос «в кого голосовать» до голосования: цели — уже выставленные
     asks_vote = (world.question or {}).get("type") == "vote"
@@ -42,6 +46,8 @@ def allowed_fields(world: World, seat: int) -> frozenset[str]:
         fields.add("stance")
     if seat in h.vote_seats:
         fields.add("vote")
+    if seat in h.lift_seats:
+        fields.add("lift")
     return frozenset(fields)
 
 
@@ -61,6 +67,8 @@ def entry_issues(entry: Mapping, world: World) -> list[Issue]:
         issues.append(Issue("PROJECTION_VALUE", f"Место {seat}: nominate вне живых"))
     if "vote" in entry and not _seat_or_null_ok(entry["vote"], h.vote_targets or alive):
         issues.append(Issue("PROJECTION_VALUE", f"Место {seat}: vote вне допустимых целей"))
+    if ("lift" in entry or seat in h.lift_seats) and entry.get("lift") not in LIFT_VALUES:
+        issues.append(Issue("PROJECTION_VALUE", f"Место {seat}: lift должен быть for или against"))
     for s in entry.get("stance", []) if isinstance(entry.get("stance"), list) else []:
         if set(s) != {"tag", "seat"} or s["tag"] not in STANCE_TAGS or s["seat"] not in alive:
             issues.append(Issue("PROJECTION_VALUE", f"Место {seat}: недопустимый stance {s}"))

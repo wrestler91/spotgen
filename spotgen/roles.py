@@ -12,7 +12,7 @@ from .llm import LlmClient, LlmRequest
 from .llm_schemas import role_schema
 from .projection import allowed_fields, entry_issues
 from .references import reading_issues, reading_schema
-from .timeline import living
+from .timeline import day_moment, living, vote_facts
 from .world import World, role_at
 
 SYSTEM = "Ты — игрок-агент в спортивной мафии. Отвечай строго по схеме."
@@ -84,12 +84,13 @@ def _run_one(world: World, role: str, client: LlmClient, knowledge: Knowledge) -
         references=prompts.references_block(knowledge.references_index(role), world.topic),
         seats=", ".join(map(str, seats)),
         horizon=_horizon_text(world, seats),
+        moment=prompts.moment_block(vote_facts(world), "role"),
         view=prompts.data_block("view", view),
     )
     check = _check(world, role)
     with sandbox(own) as cwd:
         request = LlmRequest(
-            f"role-{role}", config.MODEL_ROLE, SYSTEM, user, reading_schema(role_schema(), own), cwd,
+            f"role-{role}", config.MODEL_ROLE, SYSTEM, user, reading_schema(role_schema(lift=day_moment(world) == "lift"), own), cwd,
             with_tools=True, knowledge_id=knowledge.id_for(role),
         )
         data = client.call(request, lambda d: reading_issues(d, own, world.topic) + check(d)).data

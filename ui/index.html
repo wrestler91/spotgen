@@ -4,21 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>spotgen</title>
-  <link rel="stylesheet" href="/site/css/fonts.css">
-  <link rel="stylesheet" href="/site/css/tokens.css">
+  <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/board.css">
+  <link rel="stylesheet" href="/css/result.css">
   <script type="module" src="/js/main.js"></script>
 </head>
 <body>
-  <header class="masthead">
-    <p class="masthead-kicker">Мафия-тренажёр · инструмент автора</p>
-    <h1 class="masthead-title" id="page-title"></h1>
-  </header>
-  <main class="workspace">
-    <section id="input" class="panel panel-input" aria-labelledby="input-heading"></section>
-    <section id="progress" class="panel panel-progress" aria-live="polite" hidden></section>
-    <section id="answer" class="panel panel-answer" aria-labelledby="answer-heading" hidden></section>
-    <section id="feedback" class="panel panel-feedback" aria-labelledby="feedback-heading" hidden></section>
+  <header id="header" class="shell-header"></header>
+  <div id="text-panel" class="panel text-panel" hidden></div>
+  <nav id="strip" class="strip"></nav>
+  <main class="layout">
+    <div class="stage">
+      <section id="table" class="table"></section>
+    </div>
+    <div class="side">
+      <div class="messages">
+        <div id="parsed" class="notices" role="status" hidden></div>
+        <div id="settled" class="notices" role="status" hidden></div>
+        <div id="report" class="warnings" role="status" hidden></div>
+      </div>
+      <section id="panel" class="protocol"></section>
+      <div id="next" class="next"></div>
+    </div>
   </main>
 </body>
 </html>

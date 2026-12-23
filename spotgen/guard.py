@@ -7,13 +7,15 @@ from typing import Any
 
 from .errors import Issue, SpotgenError
 from .projection import check_projection
+from .timeline import vote_facts
 from .world import World, hero_hidden_knowledge
 
 FORBIDDEN_KEYS = frozenset({
     "trueRoles", "sheriffChecks", "donChecks", "agreement", "reasoning", "winPlan",
     "chosen", "rationale", "privateAction", "evaluation", "grade",
 })
-PUBLIC_KEYS = frozenset({"phase", "seats", "publicLog", "speechTags", "speakingOrder", "spokenToday"})
+PUBLIC_KEYS = frozenset({"phase", "seats", "publicLog", "speechTags", "speakingOrder", "spokenToday", "voteMoment"})
+ROLE_AUDIENCES = frozenset({"peaceful", "sheriff", "mafia", "don"})
 # `agreement` запрещён рекурсивно везде, кроме этих двух аудиторий.
 AGREEMENT_AUDIENCES = frozenset({"mafia", "don"})
 
@@ -78,10 +80,14 @@ def _check_values(audience: str, payload: dict, world: World) -> None:
         want = [a for a in world.agreement or () if a["seat"] is not None]
         if payload["agreement"] != want:
             raise _leak(f"agreement для {audience} не совпадает с данными мира")
+    if audience in ROLE_AUDIENCES and payload.get("voteMoment") != vote_facts(world):
+        raise _leak(f"voteMoment для {audience} не совпадает с данными мира")
     view = payload.get("view")
     if view is not None and audience in ("player", "judge"):
         if view.get("hiddenKnowledge", {}) != hero_hidden_knowledge(world):
             raise _leak("hiddenKnowledge героя не совпадает с данными мира")
+        if view.get("voteMoment") != vote_facts(world):
+            raise _leak("voteMoment не совпадает с данными мира")
     projection = payload.get("projection")
     if projection is not None:
         issues = check_projection(list(projection), world)

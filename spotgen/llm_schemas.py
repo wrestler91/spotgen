@@ -104,12 +104,13 @@ NORMALIZER_SCHEMA = _obj(
 )
 
 
-def role_schema() -> dict:
+def role_schema(lift: bool = False) -> dict:
     behavior = _obj([], {
         "nominate": _INT, "vote": _INT,
         "stance": {"type": "array", "items": _obj(["tag", "seat"], {
             "tag": {"enum": ["accuses", "defends"]}, "seat": {"type": "integer"},
         })},
+        **({"lift": {"enum": ["for", "against", None]}} if lift else {}),
     })
     private = _obj([], {"shoot": _INT, "check": _INT, "claim": {"type": ["boolean", "null"]}})
     return _obj(["perSeat", "winPlan"], {
@@ -122,22 +123,23 @@ def role_schema() -> dict:
     })
 
 
-PLAYER_SCHEMA = _obj(["analysis", "winPlan", "chosen", "options"], {
-    "analysis": _STR,
-    "winPlan": _STR,
-    "chosen": _STR,
-    "options": {"type": "array", "minItems": 3, "maxItems": 4, "items": _obj(
-        ["id", "action", "text", "rationale"],
-        {
-            "id": _STR,
-            "action": _obj(["type"], {
-                "type": {"enum": ["vote", "nominate", "shoot", "check", "free"]},
-                "target": _INT, "label": {"type": ["string", "null"]},
-            }),
-            "text": _STR, "rationale": _STR,
-        },
-    )},
-})
+def player_schema(least: int = 3, most: int = 4) -> dict:
+    return _obj(["analysis", "winPlan", "chosen", "options"], {
+        "analysis": _STR,
+        "winPlan": _STR,
+        "chosen": _STR,
+        "options": {"type": "array", "minItems": least, "maxItems": most, "items": _obj(
+            ["id", "action", "text", "rationale"],
+            {
+                "id": _STR,
+                "action": _obj(["type"], {
+                    "type": {"enum": ["vote", "nominate", "shoot", "check", "free"]},
+                    "target": _INT, "label": {"type": ["string", "null"]},
+                }),
+                "text": _STR, "rationale": _STR,
+            },
+        )},
+    })
 
 
 REWRITE_SCHEMA = _obj(["answer"], {"answer": {"type": "string"}})

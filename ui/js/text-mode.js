@@ -29,7 +29,9 @@ export function renderTextMode(container, draft, meta, handlers) {
   label.append(counter);
   section.append(label);
   const parse = button(UI.actions.parse, handlers.onParse, "btn btn-primary", "text-parse");
-  section.append(parse);
+  const progress = el("div", "text-progress");
+  progress.setAttribute("role", "status");
+  section.append(parse, progress);
   container.append(section);
 }
 

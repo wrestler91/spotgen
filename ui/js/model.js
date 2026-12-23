@@ -1,10 +1,14 @@
 // Модель формы: чистые функции без DOM. Каждое изменение возвращает новый объект.
 // Правила обязательности повторяют сервер (spotgen/formspec.py); решает всё равно сервер.
+import { GAP, format } from "./strings.js";
+import { dayView, isCast } from "./voting.js";
 
 export const SEATS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 export const CHECK_ROLES = Object.freeze(["sheriff", "don"]);
 const POPIL_SIZES = [2, 3, 4];
 const TOPIC_CRITICAL = "critical-round";
+const TOPIC_LIFT = "raise-all";
+const BEST_MOVE_SIZE = 3;
 
 const range = (from, to) => (from > to ? [] : Array.from({ length: to - from + 1 }, (_, i) => from + i));
 const unique = (items) => [...new Set(items)];
@@ -91,13 +95,50 @@ function deathNight(form, holder) {
   return stamps.length ? Math.min(...stamps) : null;
 }
 
-export function checkNights(form, role) {
+// Ночи, пока носитель роли жив.
+function aliveCheckNights(form, role) {
   const holder = form.trueRoles?.[role];
   if (holder === null || holder === undefined) {
     return [];
   }
   const death = deathNight(form, holder);
   return requiredNights(form).filter((n) => death === null || n < death);
+}
+
+// Обязательные ночи: дону, нашедшему шерифа, дальше проверять некого.
+export function checkNights(form, role) {
+  const nights = aliveCheckNights(form, role);
+  const sheriff = form.trueRoles?.sheriff;
+  if (role !== "don" || sheriff === null || sheriff === undefined) {
+    return nights;
+  }
+  const found = (form.donChecks ?? []).filter((r) => r.seat === sheriff).map((r) => r.night);
+  const last = Math.min(...found);
+  return nights.filter((n) => n <= last);
+}
+
+// Ночи, пока носитель жив, и ночь, в которую его убили: такую проверку сервер принимает.
+export function allowedCheckNights(form, role) {
+  const nights = aliveCheckNights(form, role);
+  const holder = form.trueRoles?.[role];
+  if (holder === null || holder === undefined) {
+    return nights;
+  }
+  const death = deathNight(form, holder);
+  const killedThen = (form.nights ?? []).some((n) => n.outcome === "killed" && n.seat === holder && n.night === death);
+  return killedThen && requiredNights(form).includes(death) ? [...nights, death] : nights;
+}
+
+// Результат проверки по ролям; null — ролей пока не хватает.
+export function checkResult(form, role, seat) {
+  const roles = form.trueRoles ?? {};
+  const mafia = roles.mafia ?? [];
+  if (role === "don") {
+    if (roles.sheriff === null || roles.sheriff === undefined) return null;
+    return seat === roles.sheriff ? "sheriff" : "notSheriff";
+  }
+  if (seat === roles.don || mafia.includes(seat)) return "black";
+  return roles.don === null || roles.don === undefined || mafia.length < 2 ? null : "red";
 }
 
 export function aliveAtDay(form, day) {
@@ -126,9 +167,31 @@ export function nominees(day) {
   return unique((day?.nominations ?? []).map((n) => n.target));
 }
 
-export function questionTypes(meta, role, decision) {
+export function viewOfDay(form, number) {
+  const day = entry(form.days, "day", number) ?? { day: number, nominations: [], votes: [] };
+  const finished = visibleDays(form).some((d) => d.day === number && d.full);
+  return dayView(day, nominees(day), aliveAtDay(form, number), finished);
+}
+
+// Момент голосования дня решения: null, vote, revote, lift или closed.
+export function decisionMoment(form) {
+  const { decision } = form;
+  if (decision?.period !== "day" || decision.stage !== "vote") {
+    return null;
+  }
+  const { rounds, chain } = viewOfDay(form, decision.number);
+  if (chain.step === "round") {
+    return chain.index === 0 || rounds.length === 0 ? "vote" : "revote";
+  }
+  return chain.step === "lift" ? "lift" : "closed";
+}
+
+export function questionTypes(meta, role, decision, moment = null) {
   if (!role || !decision) {
     return [];
+  }
+  if (moment === "lift") {
+    return ["free"];
   }
   return meta.questionTypes[`${role}/${decision.period}/${decision.stage}`] ?? [];
 }
@@ -139,19 +202,62 @@ export function topicsFor(meta, role) {
 
 // --- пропуски (только подсказка: решает сервер) ------------------------------------------
 
-function structureIssues(form) {
-  const issues = [];
-  for (const number of requiredDays(form)) {
-    const day = entry(form.days, "day", number);
-    const full = visibleDays(form).find((d) => d.day === number).full;
-    if (!(day?.nominations ?? []).length) issues.push(`days.${number}.nominations`);
-    if (full && !(day?.votes ?? []).some((round) => round.some((b) => b.voters.length))) {
-      issues.push(`days.${number}.votes`);
-    }
+const listed = (seats) => [...seats].sort((a, b) => a - b).join(" и ");
+
+function voteGap(form, number) {
+  const { rounds, chain } = viewOfDay(form, number);
+  const field = `days.${number}.votes`;
+  if (chain.step === "lift") {
+    return { field: `days.${number}.lift`, detail: format(GAP.lift, { seats: listed(chain.tied) }) };
   }
+  if (chain.step === "round") {
+    return chain.tied.length ? { field, detail: format(GAP.revote, { seats: listed(chain.tied) }) } : { field };
+  }
+  return rounds.length ? null : { field };
+}
+
+// В день решения круги необязательны, но начатый должен быть полным, а исход — открытым.
+function decisionVoteGap(form, number) {
+  const { rounds, chain } = viewOfDay(form, number);
+  const field = `days.${number}.votes`;
+  if (chain.step === "done") {
+    return { field, detail: GAP.closed };
+  }
+  const partial = chain.step === "round" && chain.index < rounds.length && isCast(rounds[chain.index]);
+  return partial ? { field } : null;
+}
+
+function dayIssues(form) {
+  const issues = [];
+  const required = new Set(requiredDays(form));
+  for (const { day: number, full } of visibleDays(form)) {
+    const nominations = entry(form.days, "day", number)?.nominations ?? [];
+    const alive = new Set(aliveAtDay(form, number));
+    const outsider = nominations.some((n) => !alive.has(n.by) || !alive.has(n.target));
+    if ((required.has(number) && !nominations.length) || outsider) {
+      issues.push({ field: `days.${number}.nominations` });
+    }
+    const gap = full ? voteGap(form, number)
+      : form.decision.stage === "vote" ? decisionVoteGap(form, number) : null;
+    if (gap) issues.push(gap);
+  }
+  for (const tag of form.speechTags ?? []) {
+    if (!aliveAtDay(form, tag.day).includes(tag.speaker)) issues.push({ field: `days.${tag.day}.speeches` });
+  }
+  return issues;
+}
+
+function nightIssues(form) {
+  const issues = [];
   for (const number of requiredNights(form)) {
     const night = entry(form.nights, "night", number);
-    if (!night?.outcome || (night.outcome === "killed" && night.seat === null)) issues.push(`nights.${number}`);
+    const killed = night?.outcome === "killed";
+    const best = night?.bestMove?.seats.length ?? 0;
+    const unfinished = !night?.outcome || (killed && night.seat === null);
+    const gone = killed && night.seat !== null && !aliveAtNight(form, number).includes(night.seat);
+    if (unfinished || gone || (killed && best > 0 && best < BEST_MOVE_SIZE)) {
+      issues.push({ field: `nights.${number}` });
+    }
   }
   return issues;
 }
@@ -174,7 +280,7 @@ export function presenceIssues(form) {
   if (!form.decision) fields.push("decision");
   if (!form.question?.text?.trim()) fields.push("question");
   if (!form.split?.partner || !form.split?.decidedBy) fields.push("split");
-  if (form.decision) fields.push(...structureIssues(form));
+  const found = form.decision ? [...dayIssues(form), ...nightIssues(form)] : [];
   for (const role of CHECK_ROLES) {
     if (checksIssue(form, role)) fields.push(`${role}Checks`);
   }
@@ -183,7 +289,9 @@ export function presenceIssues(form) {
       && !(form.agreement ?? []).some((a) => a.night === night)) {
     fields.push("agreement");
   }
-  return fields.map((field) => ({ field, code: "FORM_MISSING" }));
+  const all = [...fields.map((field) => ({ field })), ...found];
+  const unique = [...new Map(all.map((i) => [i.field, i])).values()];
+  return unique.map((issue) => ({ ...issue, code: "FORM_MISSING" }));
 }
 
 // --- подсказка темы ----------------------------------------------------------------------
@@ -195,8 +303,14 @@ export function suggestTopic(form, meta) {
     return TOPIC_CRITICAL;
   }
   const decision = form.decision;
+  const moment = decisionMoment(form);
+  if (moment === "lift" && slugs.has(TOPIC_LIFT)) {
+    return TOPIC_LIFT;
+  }
   if (decision?.stage === "vote" && form.question?.type === "vote") {
-    const count = nominees(entry(form.days, "day", decision.number)).length;
+    const count = moment === "revote"
+      ? viewOfDay(form, decision.number).chain.tied.length
+      : nominees(entry(form.days, "day", decision.number)).length;
     const slug = `popil-${count}`;
     if (POPIL_SIZES.includes(count) && slugs.has(slug)) {
       return slug;
@@ -205,78 +319,21 @@ export function suggestTopic(form, meta) {
   return null;
 }
 
-// --- приведение формы к виду, который можно показать --------------------------------------
-
-const blankDay = (day) => ({ day, nominations: [], votes: [], eliminated: [] });
-const blankNight = (night) => ({ night, outcome: null, seat: null });
-
-function syncVotes(form, day) {
-  const targets = nominees(day);
-  if (targets.length === 0) {
-    return { ...day, votes: [] };
-  }
-  const alive = new Set(aliveAtDay(form, day.day));
-  const rounds = day.votes.length ? day.votes : [[]];
-  const votes = rounds.map((round) => targets.map((target) => ({
-    target,
-    voters: (round.find((b) => b.target === target)?.voters ?? []).filter((v) => alive.has(v)),
-  })));
-  return { ...day, votes };
+// Голоса дня в том виде, в котором их видит цепочка; ключ liftVoters — только если о подъёме спросили.
+function requestDay(form, { liftVoters, ...day }) {
+  const view = viewOfDay(form, day.day);
+  const lift = view.lift ? { liftVoters: view.lift } : {};
+  return { ...day, votes: view.rounds.filter(isCast), ...lift };
 }
 
-function syncBlocks(form) {
-  // в день решения голосования ещё не было: скрытые голоса и уходы не храним
-  const days = visibleDays(form).map((d) => {
-    const day = entry(form.days, "day", d.day) ?? blankDay(d.day);
-    return d.full ? day : { ...day, votes: [], eliminated: [] };
-  });
-  const nights = requiredNights(form).map((n) => entry(form.nights, "night", n) ?? blankNight(n));
-  const shaped = { ...form, days, nights };
-  const full = new Set(visibleDays(form).filter((d) => d.full).map((d) => d.day));
-  return { ...shaped, days: days.map((d) => (full.has(d.day) ? syncVotes(shaped, d) : d)) };
-}
+const requestNight = (night) => (night.bestMove && !night.bestMove.seats.length ? { ...night, bestMove: null } : night);
 
-function syncChecks(form) {
-  const next = { ...form };
-  for (const role of CHECK_ROLES) {
-    const nights = new Set(checkNights(form, role));
-    next[`${role}Checks`] = (form[`${role}Checks`] ?? []).filter((row) => nights.has(row.night));
-  }
-  return next;
-}
-
-function syncQuestion(form, meta) {
-  const allowed = questionTypes(meta, heroRole(form), form.decision);
-  const question = form.question;
-  if (allowed.length === 0) {
-    return form;
-  }
-  if (!question) {
-    return { ...form, question: { type: allowed[0], text: meta.questionDefaults[allowed[0]] } };
-  }
-  if (allowed.includes(question.type)) {
-    return form;
-  }
-  const defaults = Object.values(meta.questionDefaults);
-  const text = !question.text || defaults.includes(question.text) ? meta.questionDefaults[allowed[0]] : question.text;
-  return { ...form, question: { ...question, type: allowed[0], text } };
-}
-
-function syncTopic(form, meta) {
-  const slugs = new Set(topicsFor(meta, heroRole(form)).map((t) => t.slug));
-  const valid = form.topic && slugs.has(form.topic) ? form.topic : null;
-  return { ...form, topic: valid ?? suggestTopic(form, meta) };
-}
-
-export function normalizeForm(form, meta) {
-  return syncTopic(syncQuestion(syncChecks(syncBlocks(form)), meta), meta);
-}
-
-// Круг без единого голоса — заготовка бюллетеней (в день решения их не видно), а не голосование.
-const castRounds = (day) => ({ ...day, votes: day.votes.filter((round) => round.some((b) => b.voters.length > 0)) });
-
-// Что уходит на сервер: незавершённый попил (одно из двух полей) — это отсутствие попила.
+// Что уходит на сервер (форма уже прошла settleForm). Незавершённый попил — это отсутствие попила.
 export function toRequest(form) {
   const split = form.split?.partner && form.split?.decidedBy ? form.split : null;
-  return { ...form, split, days: form.days.map(castRounds) };
+  return {
+    ...form, split,
+    days: form.days.map((day) => requestDay(form, day)),
+    nights: form.nights.map(requestNight),
+  };
 }

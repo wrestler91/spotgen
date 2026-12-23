@@ -10,6 +10,16 @@ export function el(tag, className, text) {
   return node;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function svgEl(tag, attributes = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    node.setAttribute(name, value);
+  }
+  return node;
+}
+
 export function button(text, onClick, className = "btn", key = "") {
   const node = el("button", className, text);
   node.type = "button";
@@ -41,11 +51,6 @@ export function select(options, value, onChange, key) {
   return node;
 }
 
-export function seatSelect(seats, value, blankLabel, onChange, key) {
-  const options = [{ value: "", label: blankLabel }, ...seats.map((s) => ({ value: s, label: String(s) }))];
-  return select(options, value, (raw) => onChange(raw === "" ? null : Number(raw)), key);
-}
-
 export function checkbox(label, checked, onChange, key) {
   const wrap = el("label", "check");
   const input = el("input", "check-input");
@@ -57,25 +62,13 @@ export function checkbox(label, checked, onChange, key) {
   return wrap;
 }
 
-export function radio(name, label, checked, onChange, key) {
-  const wrap = el("label", "check");
-  const input = el("input", "check-input");
-  input.type = "radio";
-  input.name = name;
-  input.checked = checked;
-  input.dataset.key = key;
-  input.addEventListener("change", () => input.checked && onChange());
-  wrap.append(input, el("span", "check-label", label));
-  return wrap;
-}
-
 export function textArea(value, placeholder, onChange, key, rows = 3) {
   const node = el("textarea", "control control-text");
   node.rows = rows;
   node.value = value ?? "";
   node.placeholder = placeholder;
   node.dataset.key = key;
-  node.addEventListener("change", () => onChange(node.value));
+  node.addEventListener("input", () => onChange(node.value));
   return node;
 }
 
@@ -85,7 +78,7 @@ export function textInput(value, placeholder, onChange, key) {
   node.value = value ?? "";
   node.placeholder = placeholder;
   node.dataset.key = key;
-  node.addEventListener("change", () => onChange(node.value));
+  node.addEventListener("input", () => onChange(node.value));
   return node;
 }
 

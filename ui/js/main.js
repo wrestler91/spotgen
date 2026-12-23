@@ -1,49 +1,100 @@
 import { apiGet, apiPost, issueText } from "./api.js";
+import { createStrip } from "./board/strip.js";
+import { createTable } from "./board/table.js";
 import { button, el } from "./dom.js";
-import * as extra from "./form/extra.js";
-import * as checks from "./form/checks.js";
-import * as decision from "./form/decision.js";
-import * as log from "./form/log.js";
-import * as roles from "./form/roles.js";
-import { highlight, presenceReport, renderWarnings } from "./form/warnings.js";
-import { hideAnswer, renderAnswer } from "./answer.js";
-import { renderAsk, renderOutcome, renderStart, runStep } from "./feedback.js";
-import { emptyForm, normalizeForm, presenceIssues, toRequest } from "./model.js";
-import { showError, watchJob } from "./progress.js";
-import { UI } from "./strings.js";
+import { adoptForm, lostData, normalizeForm, settleForm } from "./form-sync.js";
+import { focusField, highlight, presenceReport, renderWarnings } from "./form/warnings.js";
+import { emptyForm, presenceIssues, setIn, toRequest } from "./model.js";
+import { pollJob } from "./poll.js";
+import { renderJob, showError, watchJob } from "./progress.js";
+import { fingerprint, resultState } from "./result-state.js";
+import { screenFor } from "./screens.js";
+import { createHeader, createNext } from "./shell.js";
+import { parseHash, stepForField, stepsFor, stepsWithGaps, toHash } from "./steps.js";
+import { BOARD, SETTLE, UI, format } from "./strings.js";
 import { byteLength, renderNotices, renderTextMode } from "./text-mode.js";
 
 const DRAFT_KEY = "spotgen.form";
-const BLOCKS = [roles, log, checks, decision, extra];
+const SUBMITTED_KEY = "spotgen.submitted";
 
 const view = {
   meta: null,
   form: emptyForm(),
-  mode: "form",
+  place: null,
+  ui: { rolesOpen: true, textOpen: false, focusField: null, armed: null, mode: null, night: null, tag: null, refused: false },
   text: { role: "", text: "" },
   report: null,
   parsed: null,
+  notice: "",
   busy: false,
+  // вкладка «Результат»: состояние сервера и то, что живёт только на странице
+  server: null,
+  failure: null,
+  feedbackDraft: "",
+  askError: "",
+  stepIssues: [],
 };
 
-const panel = () => document.getElementById("input");
+// Постоянные узлы; создаются один раз в createShell.
+const shell = {};
+const byId = (id) => document.getElementById(id);
 
 // --- состояние ---------------------------------------------------------------------------
 
-function loadDraft() {
+function readStored(key) {
   try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
+    const raw = sessionStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
 }
 
-function setForm(next) {
-  view.form = normalizeForm(next, view.meta);
+const storeDraft = () => sessionStorage.setItem(DRAFT_KEY, JSON.stringify(view.form));
+
+function saveForm(form) {
+  view.form = form;
   view.report = null;
-  sessionStorage.setItem(DRAFT_KEY, JSON.stringify(view.form));
+  storeDraft();
   render();
+}
+
+// next — новая форма или функция от текущей: два обработчика одной панели не затирают друг друга.
+function setForm(next) {
+  view.notice = "";
+  saveForm(normalizeForm(typeof next === "function" ? next(view.form) : next, view.meta));
+}
+
+// Набор текста: панель не перерисовывается, иначе пропали бы курсор и нажимаемая кнопка.
+function setText(path, value) {
+  view.form = setIn(view.form, path, value);
+  storeDraft();
+  shell.strip(allSteps(), view.place.step, stepsWithGaps(view.form));
+}
+
+// Дни, у которых изменился состав выбывших.
+function changedDays(before, after) {
+  const outcome = (form, day) => JSON.stringify(form.days.find((d) => d.day === day)?.eliminated ?? []);
+  return before.days.map((d) => d.day).filter((day) => outcome(before, day) !== outcome(after, day));
+}
+
+function noticeText(before, after) {
+  const lost = lostData(before, after);
+  if (lost.length === 0) return "";
+  const list = lost.map((item) => format(SETTLE[item.kind], {
+    n: item.number, seats: item.seats?.join(", "), role: SETTLE.roles[item.role],
+  })).join("; ");
+  const days = changedDays(before, after);
+  const head = days.length ? format(SETTLE.applied, { days: days.join(", ") }) : SETTLE.appliedOther;
+  return `${head} ${format(SETTLE.removed, { list })}`;
+}
+
+// Применяет итоги к следующим дням; до этого правка одного блока не стирает другие.
+function settle() {
+  const next = settleForm(view.form, view.meta);
+  view.notice = noticeText(view.form, next);
+  if (JSON.stringify(next) === JSON.stringify(view.form)) render();  // замечания проверки остаются
+  else saveForm(next);
 }
 
 function setView(changes) {
@@ -51,60 +102,211 @@ function setView(changes) {
   render();
 }
 
+function setUi(changes) {
+  setView({ ui: { ...view.ui, ...changes } });
+}
+
+// --- результат ---------------------------------------------------------------------------
+
+function resultData() {
+  const stored = readStored(SUBMITTED_KEY)?.answer ?? null;
+  const data = resultState(view.server ?? {}, {
+    failure: view.failure, stored, current: fingerprint(toRequest(view.form)),
+  });
+  return {
+    ...data, feedback: view.server?.feedback ?? {}, canRestart: Boolean(view.server?.analysis && view.server.runDir),
+    askError: view.askError, stepIssues: view.stepIssues,
+  };
+}
+
+const hasResult = () => resultState(view.server ?? {}, { failure: view.failure }).kind !== "hidden";
+const allSteps = () => stepsFor(view.form, hasResult());
+
+const resultHandlers = () => ({
+  retry: () => runAnalyze(false),
+  busy: view.busy,
+  feedback: {
+    start: () => feedbackStep("/api/feedback/start", {}),
+    skip: () => feedbackStep("/api/feedback/skip", {}),
+    send: (value) => feedbackStep("/api/feedback/answer", { value }),
+    cancel: () => feedbackStep("/api/feedback/cancel", {}),
+    draft: view.feedbackDraft,
+    onDraft: (value) => { view.feedbackDraft = value; },
+  },
+});
+
+// Запоминает неудачу анализа и связывает готовый ответ с отправленной формой.
+function applyState(state) {
+  view.server = state;
+  const job = state.job;
+  if (job?.kind !== "analyze") return;
+  view.failure = job.status === "error" ? job.issues ?? [] : null;
+  const stored = readStored(SUBMITTED_KEY);
+  if (job.status === "done" && stored?.pending?.jobId === job.id) {
+    sessionStorage.setItem(SUBMITTED_KEY, JSON.stringify({ answer: { runDir: state.runDir, fingerprint: stored.pending.fingerprint } }));
+  }
+}
+
+// --- переходы ----------------------------------------------------------------------------
+
+// Этап и вкладка живут только в адресе: лента, «Дальше», ссылка замечания и «Назад» идут одним путём.
+function go(step, tab) {
+  const found = allSteps().find((s) => s.id === step);
+  const hash = toHash(step, tab ?? found?.tabs[0]);
+  if (hash === window.location.hash) return render();
+  window.location.hash = hash;
+  return undefined;
+}
+
+// Уход с этапа — конец его правки: тогда итоги применяются к следующим дням.
+function onHashChange() {
+  const next = parseHash(window.location.hash, view.form, hasResult());
+  const sameStep = next.step === view.place?.step;
+  if (sameStep && next.tab === view.place.tab) return render();
+  view.ui = { ...view.ui, armed: null, mode: null, night: null, tag: null, refused: false };
+  return sameStep ? render() : settle();
+}
+
+function linkFor(field) {
+  const place = stepForField(field, view.form);
+  if (!place) return null;
+  return () => {
+    view.ui = { ...view.ui, focusField: field };
+    go(place.step, place.tab);
+  };
+}
+
 // --- отрисовка ---------------------------------------------------------------------------
 
-function renderTabs() {
-  const tabs = el("div", "tabs");
-  tabs.setAttribute("role", "tablist");
-  for (const [mode, label] of Object.entries(UI.modes)) {
-    const tab = button(label, () => setView({ mode }), "tab", `tab-${mode}`);
-    tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", String(view.mode === mode));
-    tabs.append(tab);
+function createShell() {
+  shell.header = createHeader(byId("header"), {
+    onText: () => setUi({ textOpen: !view.ui.textOpen }),
+    onRoles: () => setUi({ rolesOpen: !view.ui.rolesOpen }),
+    onClear: clearForm,
+    onAnalyze: () => runAnalyze(false),
+  });
+  byId("strip").setAttribute("aria-label", BOARD.strip);
+  shell.strip = createStrip(byId("strip"), (id) => go(id));
+  shell.table = createTable(byId("table"));
+  shell.next = createNext(byId("next"), (id) => go(id));
+  renderTextMode(byId("text-panel"), view.text, view.meta, {
+    onDraft: (patch) => { view.text = { ...view.text, ...patch }; },
+    onParse: runParse,
+  });
+}
+
+// Блоки с role="status" перерисовываются только при смене содержимого, иначе их зачитывают снова.
+const shown = new Map();
+
+function once(node, value, draw) {
+  if (shown.get(node) === value) return;
+  shown.set(node, value);
+  draw(node, value);
+}
+
+function drawNotice(node, notice) {
+  node.replaceChildren(...(notice ? [el("p", "block-note", notice)] : []));
+  node.hidden = !notice;
+}
+
+function drawReport(node, report) {
+  renderWarnings(node, report ?? {}, linkFor);
+  if (report?.confirm) node.append(button(UI.actions.acceptWarnings, () => runAnalyze(true), "btn btn-primary", "act-accept"));
+}
+
+function renderTabsOf(step, tab) {
+  const tabs = el("div", "subtabs");
+  for (const id of step.tabs) {
+    const node = button(BOARD.tabs[id], () => go(step.id, id), "subtab", `tab-${step.id}-${id}`);
+    node.setAttribute("aria-pressed", String(id === tab));
+    tabs.append(node);
   }
   return tabs;
 }
 
-function renderActions() {
-  const row = el("div", "actions");
-  row.append(
-    button(UI.actions.check, () => runCheck(), "btn", "act-check"),
-    button(UI.actions.analyze, () => runAnalyze(false), "btn btn-primary", "act-analyze"),
-    button(UI.actions.clearDraft, clearForm, "btn btn-quiet", "act-clear"),
-  );
-  for (const node of row.querySelectorAll("button")) node.disabled = view.busy;
-  return row;
+function renderPanel(screen, ctx) {
+  const panel = byId("panel");
+  const body = el("div", "form-blocks");
+  screen.panel(body, ctx);
+  const head = ctx.step.tabs.length ? [renderTabsOf(ctx.step, ctx.tab)] : [];
+  const foot = ctx.step.kind === "result" ? [] : [el("p", "block-note", UI.requiredNote)];
+  panel.replaceChildren(...head, body, ...foot);
+  highlight(panel, [...(view.report?.missing ?? []), ...(view.report?.errors ?? [])].map((i) => i.field));
 }
 
-function renderForm() {
-  const wrap = el("div", "form-blocks");
-  for (const block of BLOCKS) block.render(wrap, view.form, view.meta, setForm);
-  return wrap;
+function currentPlace() {
+  const place = parseHash(window.location.hash, view.form, hasResult());
+  const hash = toHash(place.step, place.tab);
+  if (hash !== window.location.hash) window.history.replaceState(null, "", hash);
+  return place;
+}
+
+function currentScreen() {
+  const steps = allSteps();
+  const index = steps.findIndex((s) => s.id === view.place.step);
+  const step = steps[index];
+  const ctx = {
+    form: view.form, meta: view.meta, ui: view.ui, step, tab: view.place.tab, setForm, setText, setUi, go,
+    result: step.kind === "result" ? { data: resultData(), handlers: resultHandlers() } : null,
+  };
+  return { steps, index, step, ctx, screen: screenFor(step, view.place.tab) };
+}
+
+// Шапка, лента и «Дальше»: их можно обновлять, пока автор печатает в панели.
+function renderChrome({ steps, index, step }) {
+  shell.header({ ...view.ui, busy: view.busy });
+  const parse = byId("text-panel").querySelector('[data-key="text-parse"]');
+  if (parse) parse.disabled = view.busy;
+  shell.strip(steps, step.id, stepsWithGaps(view.form));
+  shell.next(steps[index + 1] ?? null);
+}
+
+// Новый этап или вкладка читаются сверху; прокручивается панель или вся колонка.
+function scrollToTop() {
+  byId("panel").scrollTop = 0;
+  byId("panel").parentElement.scrollTop = 0;
 }
 
 function render() {
   const key = document.activeElement?.dataset?.key;
-  const root = panel();
-  const warnings = el("div", "warnings");
-  warnings.setAttribute("role", "status");
-  const notices = el("div", "notices");
-  renderNotices(notices, view.parsed);
-  renderWarnings(warnings, view.report ?? {});
-  const body = view.mode === "text" ? textBody() : [notices, warnings, renderForm()];
-  const actions = view.mode === "form" ? [renderActions()] : [];
-  root.replaceChildren(el("h2", "panel-title", UI.title), el("p", "block-note", UI.requiredNote), renderTabs(), ...body, ...actions);
-  root.querySelector(".panel-title").id = "input-heading";
-  if (view.mode === "form") highlight(root, [...(view.report?.missing ?? []), ...(view.report?.errors ?? [])].map((i) => i.field));
-  if (key) root.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  const previous = view.place;
+  view.place = currentPlace();
+  const current = currentScreen();
+  byId("text-panel").hidden = !view.ui.textOpen;
+  renderChrome(current);
+  once(byId("parsed"), view.parsed, renderNotices);
+  once(byId("settled"), view.notice, drawNotice);
+  once(byId("report"), view.report, drawReport);
+  shell.table(current.screen.board(current.ctx));
+  renderPanel(current.screen, current.ctx);
+  if (previous?.step !== view.place.step || previous.tab !== view.place.tab) scrollToTop();
+  restoreFocus(key);
 }
 
-function textBody() {
-  const holder = el("div", "text-holder");
-  renderTextMode(holder, view.text, view.meta, {
-    onDraft: (patch) => { view.text = { ...view.text, ...patch }; },
-    onParse: runParse,
-  });
-  return [holder];
+// Изменилась задача или состояние сервера: этапы не перерисовываются, только вкладка «Результат».
+function paint() {
+  if (view.place.step === "result" || window.location.hash === "#result") render();
+  else renderChrome(currentScreen());
+}
+
+function paintTick(job) {
+  view.server = { ...view.server, job };
+  const holder = byId("panel").querySelector(".job-view");
+  if (view.place.step === "result" && job.kind === "analyze" && holder) renderJob(holder, job);
+  else paint();
+}
+
+// Переход по замечанию ставит фокус на поле; иначе фокус возвращается на тот же элемент панели.
+function restoreFocus(key) {
+  const panel = byId("panel");
+  if (view.ui.focusField) {
+    focusField(panel, view.ui.focusField);
+    view.ui = { ...view.ui, focusField: null };
+    return;
+  }
+  if (key && !document.activeElement?.dataset?.key) {
+    panel.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }
 }
 
 // --- действия ----------------------------------------------------------------------------
@@ -126,95 +328,103 @@ function localGaps() {
   return true;
 }
 
-async function runCheck() {
-  if (localGaps()) return;
-  const reply = await apiPost("/api/form/check", { form: toRequest(view.form) });
-  if (!reply.ok) return setView({ report: serverFailure(reply.issues) });
-  const check = reply.data;
-  setView({ report: check.ok && check.warnings.length === 0 ? { ok: true } : reportFrom(check) });
-}
-
 function serverFailure(issues) {
   return { missing: [], errors: issues.map((i) => ({ field: i.field ?? "form", message: issueText(i) })), warnings: [] };
 }
 
-async function runAnalyze(acceptWarnings) {
-  if (localGaps()) return;
-  const reply = await apiPost("/api/analyze", { form: toRequest(view.form), acceptWarnings });
-  if (reply.ok) return followJob();
-  const check = reply.check;
-  if (check) {
-    setView({ report: reportFrom(check) });
-    if (reply.issues?.[0]?.code === "WARNINGS_UNCONFIRMED") offerWarnings();
-    return undefined;
-  }
-  return showError(document.getElementById("progress"), reply.issues);
+async function refreshState() {
+  const reply = await apiGet("/api/state");
+  if (reply.ok) applyState(reply.data);
 }
 
-function offerWarnings() {
-  const box = panel().querySelector(".warnings");
-  box.append(button(UI.actions.acceptWarnings, () => runAnalyze(true), "btn btn-primary", "act-accept"));
+async function runAnalyze(acceptWarnings) {
+  if (view.busy) return undefined;
+  view.ui = { ...view.ui, textOpen: false };  // замечания и результат под панелью текста не видны
+  settle();
+  render();
+  if (localGaps()) return undefined;
+  const request = toRequest(view.form);
+  const reply = await apiPost("/api/analyze", { form: request, acceptWarnings });
+  if (!reply.ok) {
+    if (!reply.check) return setView({ report: serverFailure(reply.issues) });
+    const confirm = reply.issues?.[0]?.code === "WARNINGS_UNCONFIRMED";
+    return setView({ report: { ...reportFrom(reply.check), confirm } });
+  }
+  const { job } = reply.data;
+  const stored = readStored(SUBMITTED_KEY);
+  sessionStorage.setItem(SUBMITTED_KEY, JSON.stringify({ ...stored, pending: { jobId: job.id, fingerprint: fingerprint(request) } }));
+  applyState({ ...view.server, job });
+  go("result");
+  return followJob();
 }
 
 async function followJob() {
-  setView({ busy: true });
-  await watchJob(document.getElementById("progress"));
-  setView({ busy: false });
-  await refreshOutput();
+  view.busy = true;
+  paint();
+  const job = await pollJob(paintTick);
+  view.busy = false;
+  // связь потеряна: у такого снимка нет kind, состояние сервера неизвестно
+  if (!job.kind) view.stepIssues = job.issues ?? [];
+  await refreshState();
+  paint();
+  return job;
+}
+
+async function feedbackStep(path, body) {
+  if (view.busy) return;
+  view.stepIssues = [];
+  view.askError = "";
+  const reply = await apiPost(path, body);
+  if (!reply.ok) view.stepIssues = reply.issues;
+  else view.feedbackDraft = "";
+  if (reply.ok && reply.data.job) {
+    view.server = { ...view.server, job: reply.data.job };
+    const job = await followJob();
+    view.askError = job.result?.error ?? "";
+    if (view.askError) view.feedbackDraft = body.value ?? "";
+    paint();
+    return;
+  }
+  await refreshState();
+  paint();
+}
+
+const textProgress = () => byId("text-panel").querySelector(".text-progress");
+
+// Разбор текста показывает свой ход в панели текста, а не на вкладке «Результат».
+async function watchParse() {
+  view.busy = true;
+  paint();
+  const job = await watchJob(textProgress());
+  view.busy = false;
+  await refreshState();
+  paint();
+  return job;
 }
 
 async function runParse() {
   const { role, text } = view.text;
+  if (view.busy) return;
   if (!role || !text.trim() || byteLength(text) > view.meta.maxTextBytes) {
-    return showError(document.getElementById("progress"), [{ code: "BAD_INPUT", message: !role ? "Выбери роль героя." : "Нужен текст в пределах лимита." }]);
+    showError(textProgress(), [{ code: "BAD_INPUT", message: !role ? "Выбери роль героя." : "Нужен текст в пределах лимита." }]);
+    return;
   }
   const reply = await apiPost("/api/normalize", { text, role });
-  if (!reply.ok) return showError(document.getElementById("progress"), reply.issues);
-  setView({ busy: true });
-  const job = await watchJob(document.getElementById("progress"));
-  setView({ busy: false });
+  if (!reply.ok) {
+    showError(textProgress(), reply.issues);
+    return;
+  }
+  const job = await watchParse();
   if (job.status === "done") applyParsed(job.result);
-  return undefined;
 }
 
 function applyParsed(result) {
   view.parsed = result;
-  view.mode = "form";
-  setForm(result.form);
-  view.report = reportFrom(result.check);
-  render();
+  view.ui = { ...view.ui, textOpen: false };
+  view.form = adoptForm(result.form, view.meta);
+  settle();
+  setView({ report: reportFrom(result.check) });
 }
-
-// --- ответ и отзыв -----------------------------------------------------------------------
-
-const progressPanel = () => document.getElementById("progress");
-
-function applyOutput(state, error = "") {
-  const answer = document.getElementById("answer");
-  const panel = document.getElementById("feedback");
-  if (state.analysis) renderAnswer(answer, state.analysis);
-  else hideAnswer(answer);
-  const { ask, outcome } = state.feedback;
-  const handlers = { start: startFeedback, skip: skipFeedback, send: sendAnswer, cancel: cancelFeedback };
-  if (ask) renderAsk(panel, ask, error, handlers);
-  else if (outcome) renderOutcome(panel, outcome, state.runDir !== null, handlers);
-  else renderStart(panel, Boolean(state.analysis && state.runDir), handlers);
-}
-
-async function refreshOutput(error = "") {
-  const reply = await apiGet("/api/state");
-  if (reply.ok) applyOutput(reply.data, error);
-}
-
-async function feedbackStep(path, body) {
-  const result = await runStep(path, body, progressPanel());
-  await refreshOutput(result?.error ?? "");
-}
-
-const startFeedback = () => feedbackStep("/api/feedback/start", {});
-const sendAnswer = (value) => feedbackStep("/api/feedback/answer", { value });
-const cancelFeedback = () => feedbackStep("/api/feedback/cancel", {});
-const skipFeedback = () => feedbackStep("/api/feedback/skip", {});
 
 // --- старт -------------------------------------------------------------------------------
 
@@ -222,15 +432,20 @@ async function start() {
   document.title = `spotgen — ${UI.title}`;
   const meta = await apiGet("/api/meta");
   if (!meta.ok) {
-    panel().textContent = UI.serverErrors.NETWORK;
+    byId("panel").textContent = UI.serverErrors.NETWORK;
     return;
   }
   view.meta = meta.data;
-  view.form = normalizeForm(loadDraft() ?? emptyForm(), view.meta);
+  view.form = adoptForm(readStored(DRAFT_KEY) ?? emptyForm(), view.meta);
+  await refreshState();
+  createShell();
+  window.addEventListener("hashchange", onHashChange);
+  const running = view.server?.job?.status === "running" ? view.server.job.kind : null;
+  view.busy = Boolean(running);
+  if (running === "normalize") view.ui = { ...view.ui, textOpen: true };
   render();
-  const state = await apiGet("/api/state");
-  if (state.ok && state.data.job?.status === "running") await followJob();
-  else await refreshOutput();
+  if (running === "normalize") await watchParse();
+  else if (running) await followJob();
 }
 
 start();

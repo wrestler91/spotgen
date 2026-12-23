@@ -12,6 +12,7 @@ from .errors import Issue, SpotgenError
 from .knowledge import Knowledge, empty_dir
 from .llm import LlmClient, LlmRequest
 from .llm_schemas import NORMALIZER_SCHEMA
+from .timeline import log_moment
 from .world import read_json_object
 
 SYSTEM = "Ты — нормализатор описаний ситуаций спортивной мафии. Не придумывай фактов."
@@ -22,6 +23,7 @@ SPLIT_DESCRIPTION = (
 )
 ROLE_WORDS = {"don": ("дон",), "sheriff": ("шериф",), "mafia": ("мафи", "чёрн", "черн")}
 COLOR_WORDS = ("красн", "крас", "чёрн", "черн", "шериф")
+LIFT_WORDS = ("подъ", "подн")
 EVENT_FIELDS = {
     "split": ("type", "day", "seats", "decidedBy"),
     "nomination": ("type", "day", "by", "target"),
@@ -114,6 +116,21 @@ def keep_checks(name: str, items: list[dict], text: str, dropped: list[str]) -> 
     return good
 
 
+def _supported_lift(event: dict, text: str, dropped: list[str]) -> dict:
+    """Голоса за подъём держатся на цитате. Пустой список на голосовании — «никто», только если
+    цитата говорит о подъёме: модель может вернуть [] и там, где подъёма не было."""
+    voters, quote = event.get("liftVoters"), event.get("liftQuote")
+    if voters:
+        if _quote_ok(quote, text, sorted(set(voters))):
+            return event
+        dropped.append(f"голоса за подъём: {voters}")
+        return {**event, "liftVoters": None}
+    about_lift = _quote_ok(quote, text, []) and any(w in quote.casefold() for w in LIFT_WORDS)
+    if event["type"] == "vote" and voters is not None and not about_lift:
+        return {**event, "liftVoters": None}
+    return event
+
+
 def drop_unsupported(data: dict, text: str) -> tuple[dict, list[str]]:
     """Удаляет записи без подтверждающей цитаты; голосование без цитаты теряет бюллетень."""
     out = copy.deepcopy(data)
@@ -150,9 +167,9 @@ def drop_unsupported(data: dict, text: str) -> tuple[dict, list[str]]:
             if e.get("decidedBy") not in (1, 10) or len(seats) != 2 or not _quote_ok(e.get("quote"), text, seats):
                 dropped.append(f"split: {json.dumps(e, ensure_ascii=False)}")
                 continue
-            if e.get("liftVoters") and not _quote_ok(e.get("liftQuote"), text, sorted(set(e["liftVoters"]))):
-                dropped.append(f"голоса за подъём: {e['liftVoters']}")
-                e = {**e, "liftVoters": None}
+            e = _supported_lift(e, text, dropped)
+        if e["type"] == "vote":
+            e = _supported_lift(e, text, dropped)
         if e["type"] == "vote" and e.get("allTarget") is not None:
             numbers = [e["allTarget"], *(e.get("allExcept") or [])]
             if not (_quote_ok(e.get("quote"), text, numbers) and "кроме" in (e.get("quote") or "").casefold()):
@@ -219,6 +236,18 @@ def valid_inferred(event: dict, alive: list[int]) -> bool:
     )
 
 
+def _lift_to_last_round(log: list[dict]) -> None:
+    """Голоса за подъём пишутся в последнем голосовании дня, даже если модель поставила их раньше."""
+    days: dict[int, list[dict]] = {}
+    for event in log:
+        if event["type"] == "vote":
+            days.setdefault(event["day"], []).append(event)
+    for rounds in days.values():
+        named = [e.pop("liftVoters") for e in rounds if "liftVoters" in e]
+        if named:
+            rounds[-1]["liftVoters"] = named[-1]
+
+
 def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
     """Плоский ответ модели -> строгий вход. Голосование без бюллетеня остаётся с ballots=None."""
     publicLog = []
@@ -229,8 +258,11 @@ def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
         entry = {f: e[f] for f in fields}
         if e["type"] == "split" and e.get("liftVoters"):
             entry["liftVoters"] = sorted(set(e["liftVoters"]))
+        if e["type"] == "vote" and e.get("liftVoters") is not None:
+            entry["liftVoters"] = sorted(set(e["liftVoters"]))
         publicLog.append(entry)
     publicLog.sort(key=_event_key)
+    _lift_to_last_round(publicLog)
     for strict_event, source in zip(publicLog, _vote_sources(data["events"], publicLog)):
         if source is None:
             continue
@@ -250,7 +282,8 @@ def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
     if question is not None:
         question = {k: v for k, v in question.items() if v is not None}
     phase = data["phase"] or _guess_phase(publicLog)
-    question = fit_question(question, phase, role, notes)
+    moment = log_moment(publicLog, phase)[0] if phase else None
+    question = fit_question(question, phase, role, notes, moment)
     situation = {
         "phase": phase,
         "seats": derive_seats(publicLog),
@@ -276,11 +309,17 @@ def to_strict(data: dict, role: str, notes: list[str] | None = None) -> dict:
     }
 
 
-def fit_question(question: dict | None, phase: dict | None, role: str, notes: list[str] | None) -> dict | None:
+def fit_question(
+    question: dict | None, phase: dict | None, role: str, notes: list[str] | None, moment: str | None = None
+) -> dict | None:
     """Тип вопроса, который не поддержан в фазе (например «vote» на речах), заменяется на `free`:
     текст вопроса остаётся, а решать, как сыграть, всё равно герою."""
     from .preflight import SUPPORT
 
+    if moment == "lift" and question is not None and question["type"] == "vote":
+        if notes is not None:
+            notes.append("Идёт голосование за подъём: вопрос vote заменён на free")
+        return {**question, "type": "free"}
     if question is None or phase is None or question["type"] not in SUPPORT:
         return question
     roles, period, stages = SUPPORT[question["type"]]
@@ -296,12 +335,17 @@ def fit_question(question: dict | None, phase: dict | None, role: str, notes: li
 
 
 def _vote_sources(events: list[dict], log: list[dict]) -> list[dict | None]:
-    """Для каждого события лога — исходное событие «все кроме», если оно такое."""
-    pending = [e for e in events if e["type"] == "vote" and e.get("allTarget") is not None and e.get("ballots") is None]
+    """Для каждого события лога — исходное событие «все кроме», если оно такое.
+    Круги одного дня сопоставляются по порядку."""
+    pending = [e for e in events if e["type"] == "vote" and e.get("ballots") is None]
     out = []
     for event in log:
-        match = next((p for p in pending if event["type"] == "vote" and p["day"] == event["day"]), None)
-        out.append(match if event["type"] == "vote" and event.get("ballots") is None else None)
+        match = None
+        if event["type"] == "vote" and event.get("ballots") is None:
+            match = next((p for p in pending if p["day"] == event["day"]), None)
+        if match is not None:
+            pending.remove(match)
+        out.append(match if match and match.get("allTarget") is not None else None)
     return out
 
 

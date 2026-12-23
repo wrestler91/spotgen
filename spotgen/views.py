@@ -1,11 +1,17 @@
 """Представления ситуации для ролей: что знает каждая роль."""
 from __future__ import annotations
 
-from .timeline import living, speaking_order, spoken_today
+from .timeline import leaders, living, speaking_order, spoken_today, vote_facts
 from .world import World, hero_hidden_knowledge, seats_of
 
 PEACEFUL_TAGS = ("defends", "check_red")
 ATTACK_TAGS = ("accuses", "check_black", "version", "vote_intent")
+
+
+def _moment(world: World) -> dict:
+    """Ключ есть только на переголосовании и подъёме: отпечатки прочих ситуаций не меняются."""
+    facts = vote_facts(world)
+    return {"voteMoment": facts} if facts else {}
 
 
 def public_view(world: World) -> dict:
@@ -16,6 +22,7 @@ def public_view(world: World) -> dict:
         "speechTags": list(world.speech_tags),
         "speakingOrder": list(speaking_order(world)),
         "spokenToday": sorted(spoken_today(world)),
+        **_moment(world),
     }
 
 
@@ -48,6 +55,13 @@ def seat_context(world: World) -> dict[str, dict]:
             "nominatedBy": noms,
             "votedAgainstBy": votes,
         }
+        lifts = [
+            {"day": e["day"], "by": list(e["liftVoters"])}
+            for e in world.public_log
+            if e["type"] == "vote" and "liftVoters" in e and seat in leaders(e["ballots"])
+        ]
+        if lifts:
+            ctx["liftVotes"] = lifts
         if split and seat in split["seats"]:
             partner = next(s for s in split["seats"] if s != seat)
             ctx["firstDaySplit"] = {"partner": partner, "decidedBy": split["decidedBy"]}
@@ -95,5 +109,6 @@ def hero_view(world: World) -> dict:
         "hiddenKnowledge": hero_hidden_knowledge(world),
         **({"criticalRound": world.critical_round} if world.critical_round is not None else {}),
         "question": world.question,
+        **_moment(world),
     }
 

@@ -1,4 +1,18 @@
 // Все тексты страницы. Только русский.
+export const format = (template, values) => template.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match);
+
+export const GAP = Object.freeze({
+  revote: "Равенство {seats}: нужно переголосование.",
+  lift: "{seats} поделили дважды: отметь, кто голосовал за подъём, или «никто».",
+  closed: "День уже решён голосованием: решать нечего.",
+});
+
+export const SETTLE = Object.freeze({
+  applied: "Итог дня {days} применён.", appliedOther: "Изменения применены.", removed: "Убрано: {list}.",
+  voters: "голоса мест {seats} в день {n}", rounds: "голосование дня {n}, круги {seats}",
+  lift: "голоса за подъём в день {n}", checks: "проверка {role} в ночь {n}",
+  roles: Object.freeze({ sheriff: "шерифа", don: "дона" }),
+});
 export const UI = Object.freeze({
   title: "Ввод ситуации и анализ",
   loading: "Загрузка…",
@@ -13,16 +27,50 @@ export const UI = Object.freeze({
     NETWORK: "Нет связи с сервером. Запущен ли serve?",
   }),
   unknownError: "Неизвестная ошибка.",
-  modes: Object.freeze({ form: "Форма", text: "Текст" }),
   actions: Object.freeze({
-    check: "Проверить", analyze: "Анализ", acceptWarnings: "Продолжить с предупреждениями",
+    text: "Текст", hideRoles: "Скрыть роли", next: "Дальше: {step}", analyze: "Проверить и разобрать", acceptWarnings: "Продолжить с предупреждениями",
     add: "Добавить", remove: "Убрать", parse: "Разобрать текст", clearDraft: "Очистить форму",
   }),
-  checkOk: "Пропусков нет: форма готова к анализу.",
   warningsTitle: "Что нужно поправить",
   warningsOnly: "Предупреждения",
   confirmClear: "Очистить всю форму?",
 });
+
+export const BOARD = Object.freeze({
+  steps: Object.freeze({
+    roles: "Роли", question: "Вопрос", day: "День {n}", night: "Ночь {n}", notes: "Заметки", result: "Результат",
+  }),
+  strip: "Этапы игры",
+  tabs: Object.freeze({ split: "Попил", speeches: "Речи", nominations: "Выставления", votes: "Голосование" }),
+  hasGaps: "есть пропуски",
+  links: Object.freeze({
+    nom: "выставил", vote: "голос против", intent: "будет голосовать", accuse: "обвиняет", defend: "защищает",
+    check: "проверка", kill: "отстрел", best: "лучший ход",
+  }),
+  host: "Ведущий",
+  seat: "Игрок {n}",
+  hero: "герой",
+  roleWords: Object.freeze({ peaceful: "мирный", sheriff: "шериф", don: "дон", mafia: "мафия" }),
+  gone: Object.freeze({
+    killed: Object.freeze({ short: "убит Н{n}", long: "убит в ночь {n}" }),
+    voted: Object.freeze({ short: "голос. Д{n}", long: "выведен голосованием в день {n}" }),
+    removed: Object.freeze({ short: "удалён Д{n}", long: "удалён ведущим в день {n}" }),
+    lifted: Object.freeze({ short: "попил Д1", long: "поднят в день 1" }),
+  }),
+  badges: Object.freeze({
+    split: "на попиле", nominated: "выставлен", killed: "убит", focus: "в фокусе",
+    votes: Object.freeze(["голос", "голоса", "голосов"]),
+    tags: Object.freeze(["тег", "тега", "тегов"]),
+    fouls: Object.freeze(["фол", "фола", "фолов"]),
+    checks: Object.freeze({ red: "красный", black: "чёрный", sheriff: "шериф", notSheriff: "не шериф" }),
+  }),
+});
+
+export function plural(n, [one, few, many]) {
+  if (n % 10 === 1 && n % 100 !== 11) return `${n} ${one}`;
+  const isFew = n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20);
+  return `${n} ${isFew ? few : many}`;
+}
 
 export const ROLE_LABEL = Object.freeze({
   peaceful: "Мирный", sheriff: "Шериф", mafia: "Мафия", don: "Дон",
@@ -30,58 +78,97 @@ export const ROLE_LABEL = Object.freeze({
 
 export const FORM = Object.freeze({
   roles: Object.freeze({
-    legend: "Рассадка и роли", hero: "Место героя", sheriff: "Шериф", don: "Дон",
-    mafia1: "Мафия 1", mafia2: "Мафия 2", pick: "—",
-    heroRole: "Роль героя по местам: ", mismatch: "Выбрана роль «{expected}», а по местам герой — «{actual}». Поправь места.",
-    note: "Роль героя выводится из мест: на месте шерифа — шериф, дона или мафии — соответственно, иначе мирный.",
+    who: "Кто игрок {n}?",
+    left: "Нажмите на игрока. Осталось назначить: {list}",
+    whom: Object.freeze({ sheriff: "шерифа", don: "дона", mafia: "мафию" }),
+    done: "Роли розданы. Нажмите на игрока, чтобы изменить",
+    thirdMafia: "Мафий уже две: сначала снимите роль с одной из них",
+    hero: "Герой", makeHero: "Сделать героем", isHero: "Это герой", mafia1: "Мафия 1", mafia2: "Мафия 2",
+    mismatch: "Выбрана роль «{expected}», а по местам герой — «{actual}». Поправь места.",
+    note: "Нажмите на номер и выберите карту. Все остальные за столом мирные.",
   }),
   split: Object.freeze({
-    legend: "День 1: попил", partner: "Второе место с 1-м", decidedBy: "Кто решил", by1: "1-й", by10: "10-й", lifted: "Обоих подняли — ушли из игры", voters: "Кто голосовал за подъём обоих",
-    note: "В день 1 — попил: 1-й и ещё одно место. Они остаются, если не отмечен подъём.",
+    note: "В день 1 — попил: 1-й и ещё одно место. Они уходят, если за подъём не меньше 6 голосов.",
+    onPair: "На попиле с 1-м", voters: "За подъём обоих", by1: "Решил 1-й", by10: "Решил 10-й", decided: "решил {n}-й",
+    whoPartner: "Кто на попиле вместе с 1-м?", pair: "Попил: 1 и {n}. Кто решил?", whoLifts: "Кто голосовал за подъём обоих?",
+    firstFixed: "1-й всегда в паре",
+    lifted: "Пару подняли: оба уходят.", stays: "Пара остаётся.",
+    nameVoters: "Пара поднята, но голоса не названы: отметьте не меньше {n} голосовавших.", stayed: "Пара осталась",
   }),
   night: Object.freeze({
-    legend: "Ночь {n}", killed: "Убит", miss: "Промах", seat: "Место", best: "Лучший ход (необязательно)",
-    bestPick: "—", bestNote: "До трёх мест, которых назвал убитый.",
+    note: "Выберите строку, затем игрока на столе. Результат проверки берётся из ролей.",
+    kill: "Отстрел", miss: "Промах", missed: "Промах. Все живы", who: "В кого стреляли?", victim: "Убит игрок {n}",
+    stale: "Игрок {n} выбыл раньше этой ночи: выберите другого.",
+    best: "Лучший ход", bestNeedsVictim: "Сначала отметьте, кого убили",
+    bestLeft: "Лучший ход игрока {n}: выберите ещё {left}", bestDone: "Лучший ход игрока {n} отмечен",
+    bestTaken: "Лучший ход уже есть в ночь {n}",
+    unavailable: "сейчас выбрать нельзя",
+    decisionNote: "Ночь решения: вводится только договорённость об отстреле. Итог и проверки ещё неизвестны.",
+    nothing: "Ночь решения: вводить ничего не нужно.",
   }),
   day: Object.freeze({
-    legend: "День {n}", nominations: "Выставления", by: "Кто", target: "Кого", addNomination: "Добавить выставление",
-    votes: "Голосование", round: "Круг {n}", addRound: "Добавить круг", eliminated: "Выведены",
-    addEliminated: "Добавить выведенного", how: Object.freeze({ voted: "голосованием", removed: "удалён" }),
-    noNominees: "Сначала добавь выставления: бюллетень строится по ним.",
+    nominations: "Выставления", who: "Нажмите на игрока, который выставляет", whom: "Кого выставил игрок {n}?",
+    self: "Сам себя", selfNamed: "Выставил сам себя", removeNomination: "Убрать выставление {by} → {target}",
     nominationsOnly: "Решение принимается в этот день: голосования ещё нет, нужны только выставления.",
-    voters: "Голосовали за {target}",
+    twoTargets: "Для вопроса о голосовании нужно минимум два разных выставленных.",
+    noNominees: "Сначала добавьте выставления: бюллетень строится по ним.",
+    round: "Круг {n}", revote: "Переголосование{n}", liftTab: "Подъём", goto: "Дальше: {name}",
+    pickTarget: "Против кого голосуют? Нажмите на выставленного", against: "Кто голосовал против {n}?",
+    other: "Другой кандидат", rest: "Остальные против {n}",
+    votedFor: "против {n}", notVoted: "не голос.", votes: "голоса: {seats}", noVotes: "нет голосов",
+    lift: "Кто голосовал за подъём {seats}?", noLift: "Никто", liftCount: "За подъём {count}, нужно {needed}.",
+    wholeTable: "Поделил весь стол: все остаются.",
+    outcome: "Итог дня", out: "Уходят: {seats} — {why}.", stay: "Все остаются — {why}.", unknown: "Итог пока неизвестен.",
+    why: Object.freeze({ leader: "больше всего голосов", lifted: "подняли", stayed: "подъём не прошёл", "whole-table": "поделил весь стол" }),
+    unconfirmed: "Уходят: {seats} — не подтверждён голосами.",
+    pending: "К следующим дням применится, когда перейдёшь к другому шагу.",
+    addRemoved: "Удаление ведущим", whoRemoved: "Кого удалил ведущий?", removed: "Удалён ведущим: {seat}",
+    removeRemoved: "Убрать удалённого {seat}",
+    removedNote: "Удалённый уходит после голосования, поэтому в этот день ещё голосует.",
+    moment: Object.freeze({
+      vote: "Герой решает на первом голосовании.", revote: "Герой решает на переголосовании.",
+      lift: "Герой решает на подъёме.", closed: "День уже решён голосованием: решать нечего.",
+    }),
+    addPlayed: "Круг {n} уже сыгран", removeRound: "Убрать круг {n}",
+  }),
+  speeches: Object.freeze({
+    who: "Чья речь? Нажмите на игрока", speaking: "Говорит игрок {n}", about: "{tag}: о ком говорит игрок {n}?",
+    pick: "Выберите тег. Если он о другом игроке, нажмите его номер на столе.",
+    done: "Готово", empty: "Тегов речи пока нет.", out: "игрок выбыл", remove: "Убрать тег игрока {n}: {text}",
   }),
   checks: Object.freeze({
-    legend: { sheriff: "Проверки шерифа", don: "Проверки дона" },
-    note: "По строке на каждую ночь, пока носитель роли жив. Если проверки не было — «проверки не было».",
-    night: "Ночь {n}", notEntered: "не введено", none: "проверки не было",
-    results: Object.freeze({
-      red: "красный", black: "чёрный", sheriff: "шериф", notSheriff: "не шериф",
-    }),
-    noHolder: "Сначала укажи место носителя роли.",
-    empty: "Проверок пока не требуется.",
+    legend: { sheriff: "Проверка шерифа", don: "Проверка дона" },
+    who: "Кого проверил {role}?", done: "{role} проверил {n}: {result}", none: "проверки не было",
+    noHolder: "укажите роль на столе", notNeeded: "{role} выбыл, проверка не нужна", unneeded: "не нужна",
+    optional: "в ночь гибели — необязательно",
+    found: "шериф найден — необязательно",
+    results: Object.freeze({ red: "красный", black: "чёрный", sheriff: "шериф", notSheriff: "не шериф" }),
+  }),
+  agreement: Object.freeze({
+    title: "Договорённость", who: "В кого договорились стрелять?", done: "Договорились стрелять в {n}",
+    none: "договорённости нет", noNights: "Прошедших ночей пока нет",
   }),
   decision: Object.freeze({
-    legend: "Момент решения и вопрос", period: "Когда", day: "День", night: "Ночь", number: "Номер", stage: "Стадия",
+    period: "Когда", day: "День", night: "Ночь", number: "Номер", stage: "Стадия",
     stages: Object.freeze({ speeches: "речи", nomination: "выставление", vote: "голосование", night: "ночь" }),
-    questionType: "Тип вопроса", questionText: "Текст вопроса", topic: "Тема", topicPick: "— выбери тему —",
+    questionType: "Что решает герой", questionText: "Текст вопроса", topic: "Тема", topicPick: "— выбери тему —",
     hint: "Подсказка к вопросу", hintPlaceholder: "Что герой знает и что важно учесть. Не называй скрытые роли.",
-    focusSeats: "Места в фокусе", criticalRound: "Критический круг",
-    criticalNote: "Отметь, если решение принимается в критическом круге.",
+    criticalRound: "Критический круг",
     questionTypes: Object.freeze({
       vote: "голосование", nominate: "выставление", shoot: "отстрел", check: "проверка", free: "свободный",
     }),
-    chooseFirst: "Сначала выбери момент решения и места ролей.",
-    suggested: "Подобрано по ситуации: можно изменить.",
+    liftType: "за или против подъёма",
+    revote: "Переголосование между {seats}.",
+    agreed: "Была договорённость: назовите в подсказке номер {seat}.",
+    chooseFirst: "Сначала выберите роли на столе и момент решения.",
+    focusPrompt: "Отметьте за столом игроков, о которых вопрос", focused: "В фокусе вопроса: {seats}",
   }),
-  extra: Object.freeze({
-    legend: "Дополнительно", optional: "необязательно",
-    tags: "Теги речи", tagDay: "День", tagSpeaker: "Кто говорил", tagTag: "Тег", tagArgs: "Места", addTag: "Добавить тег",
-    tagsPlaceholder: "Например: 5 вскрылся шерифом на дне 3.",
-    agreement: "Договорённость об отстреле", agreementNight: "Ночь", agreementSeat: "Кого", agreementNone: "нет договорённости",
-    addAgreement: "Добавить",
-    facts: "Факты за столом", factsPlaceholder: "По строке на факт: «Игрока 3 весь стол принимает красным».",
-    fouls: "Фолы", foulsNote: "Только у тех, у кого они есть.",
+  notes: Object.freeze({
+    note: "Всё в этом разделе необязательно.",
+    fouls: "Фолы", foulsPrompt: "Нажатие добавляет фол, после последнего счёт обнуляется",
+    facts: "Факты за столом", factsPrompt: "Впишите факты справа", night: "Ночь {n}",
+    factsPlaceholder: "По строке на факт: «Игрока 3 весь стол принимает красным».",
+    factsHint: "Не называйте в фактах скрытые роли.",
   }),
 });
 
@@ -118,20 +205,27 @@ export const FIELD_MESSAGE = Object.freeze({
   agreement: "Нет договорённости об отстреле на эту ночь (или «нет договорённости»).",
   nominations: "Не указаны выставления.",
   votes: "Не указаны голоса.",
+  lift: "Не указаны голоса за подъём.",
+  speeches: "Речь принадлежит выбывшему игроку.",
   night: "Не указан итог ночи.",
 });
 
 export function fieldLabel(field) {
-  const day = /^days\.(\d+)\.(nominations|votes|eliminated)$/.exec(field);
+  const day = /^days\.(\d+)\.(nominations|votes|eliminated|lift|speeches)$/.exec(field);
   if (day) {
-    const part = { nominations: "выставления", votes: "голоса", eliminated: "выведенные" }[day[2]];
+    const part = {
+      nominations: "выставления", votes: "голоса", eliminated: "выведенные", lift: "подъём", speeches: "речи",
+    }[day[2]];
     return `День ${day[1]}: ${part}`;
   }
   const night = /^nights\.(\d+)$/.exec(field);
   return night ? `Ночь ${night[1]}` : FIELD_LABEL[field] ?? field;
 }
 
-export function presenceMessage(field) {
+export function presenceMessage(field, detail) {
+  if (detail) return detail;
+  if (/\.lift$/.test(field)) return FIELD_MESSAGE.lift;
+  if (/\.speeches$/.test(field)) return FIELD_MESSAGE.speeches;
   if (/\.nominations$/.test(field)) return FIELD_MESSAGE.nominations;
   if (/\.votes$/.test(field)) return FIELD_MESSAGE.votes;
   if (/^nights\./.test(field)) return FIELD_MESSAGE.night;
@@ -156,6 +250,17 @@ export const ANSWER = Object.freeze({
   title: "Ответ агентов", chosen: "выбор игрока", speech: "Речь", why: "Почему",
   principle: "Принцип", calculation: "Расчёт", typicalMistake: "Типичная ошибка",
   difficulty: "Сложность", disagreement: "Расхождение судей и игрока", calls: "Вызовов claude: ",
+});
+
+export const RESULT = Object.freeze({
+  retry: "Повторить анализ", retryCalls: "Повторить анализ (заново, {total} вызовов)",
+  changed: "Форма изменена после отправки: результат относится к прежней версии.",
+  unknown: "Неизвестно, к какой версии формы относится этот ответ.",
+  gone: "Ответ агентов больше не хранится.",
+  flatGrades: "Судьи поставили всем вариантам одинаковую оценку. Повтори анализ или уточни подсказку к вопросу. "
+    + "Дешевле — команда из сообщения ниже: она повторит только игрока и судей (4 вызова), ответ появится в терминале, не на странице.",
+  noBestOption: "Ни один вариант не оценён выше «неточности». Повтори анализ или уточни подсказку к вопросу. "
+    + "Дешевле — команда из сообщения ниже: она повторит только игрока и судей (4 вызова), ответ появится в терминале, не на странице.",
 });
 
 export const FEEDBACK = Object.freeze({

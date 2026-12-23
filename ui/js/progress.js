@@ -1,17 +1,30 @@
 import { el } from "./dom.js";
 import { issueText } from "./api.js";
 import { pollJob } from "./poll.js";
-import { PROGRESS, STAGE_LABEL } from "./strings.js";
+import { PROGRESS, STAGE_LABEL, format } from "./strings.js";
 
 const USAGE_LIMIT = "LLM_USAGE_LIMIT";
 
-function renderJob(container, job) {
-  const bar = el("progress", "bar");
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function createJobView() {
+  const spinner = el("span", "spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  const stage = el("p", "progress-stage");
+  stage.setAttribute("role", "status");
+  return [spinner, stage, el("progress", "bar"), el("p", "progress-count")];
+}
+
+// Повторный вызов обновляет те же узлы: анимация не перезапускается.
+export function renderJob(container, job) {
+  if (!container.firstChild?.classList?.contains("spinner")) container.replaceChildren(...createJobView());
+  const [, stage, bar, count] = container.children;
   bar.max = job.total || 1;
   if (job.total > 0) bar.value = job.done;
-  const label = STAGE_LABEL[job.stage] ?? PROGRESS.running;
-  const counter = job.total > 0 ? PROGRESS.counter.replace("{done}", job.done).replace("{total}", job.total) : "";
-  container.replaceChildren(el("p", "progress-stage", label), bar, el("p", "progress-count", counter));
+  setText(stage, STAGE_LABEL[job.stage] ?? PROGRESS.running);
+  setText(count, job.total > 0 ? format(PROGRESS.counter, { done: job.done, total: job.total }) : "");
 }
 
 export function showError(container, issues) {

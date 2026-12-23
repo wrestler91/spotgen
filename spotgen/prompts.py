@@ -7,6 +7,7 @@ from string import Template
 from . import config
 from .errors import SpotgenError
 from .guard import SealedPayload
+from .timeline import LIFT_LABELS
 
 
 MAX_STANDARDS_CHARS = 12000
@@ -68,3 +69,25 @@ def norms_block() -> str:
     )
     notes = " ".join(ruleset.get("notes", []))
     return render("table_norms", composition=composition, fouls=fouls, notes=notes, standards=standards_block())
+
+
+def moment_block(facts: dict | None, audience: str) -> str:
+    """Пустая строка вне переголосования и подъёма: промпт остаётся прежним."""
+    if facts is None:
+        return ""
+    seats = ", ".join(map(str, facts["candidates"]))
+    if facts["kind"] == "revote":
+        return (
+            f"\n- Идёт переголосование: голоса поровну поделили места {seats}. Снова голосуют все живые "
+            f"({facts['living']}). Голос, отданный раньше, ни к чему не обязывает."
+        )
+    lines = [
+        f"- Идёт голосование за подъём всех поделивших: места {seats}. За столом живых: {facts['living']}, "
+        f"для подъёма нужно голосов: {facts['votesNeeded']}."
+    ]
+    if audience == "role":
+        lines.append('- `lift` — "for" или "against" по каждому месту, обязательно; `vote` не заполняй.')
+    else:
+        first, second = LIFT_LABELS
+        lines.append(f"- Ровно два варианта типа `free` с `label` «{first}» и «{second}».")
+    return "\n" + "\n".join(lines)
