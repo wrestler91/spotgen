@@ -16,7 +16,10 @@ STRONG = (
 WEAK = re.compile(rf"(?<!\d){SEAT}(?!\d)")
 ROLE_ONLY = re.compile(r"(?:дон\w*|шериф\w*|мафи\w+)", re.IGNORECASE)
 OPINION = ("для всего стола", "считает", "версия", "версии", "условие спота", "принимает", "по мнению")
-PUBLIC_SUBJECT_TAGS = ("check_red", "check_black", "accuses", "defends", "version")
+PUBLIC_SUBJECT_TAGS = (
+    "check_red", "check_black", "accuses", "defends", "red_sure", "red_lean", "suspects", "not_red", "black_between",
+    "fits_version", "trusts_sheriff", "distrusts_sheriff", "sheriff_opened",
+)
 INTERNAL_WORDS = ("trueroles", "winplan", "проекци", "агент", "судья-эксперт", "эталон")
 GRADE_WORDS = ("лучший ход", "ошибк", "неточност", "правильный ход")
 

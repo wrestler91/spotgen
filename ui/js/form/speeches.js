@@ -1,18 +1,23 @@
 // Вкладка «Речи» любого дня: говорящий, плитка тега и при необходимости места, о ком речь.
 import { commonBoard } from "../board/common.js";
 import { button, el, iconButton, removeAt } from "../dom.js";
-import { SEATS, aliveAtDay } from "../model.js";
+import { SEATS, farewellSeat, speakersAtDay } from "../model.js";
 import { FORM, format } from "../strings.js";
 import { fieldBox } from "./rows.js";
 
 // Тип связи тега; теги без мест стрелок не дают.
 const LINK_KIND = Object.freeze({
-  accuses: "accuse", check_black: "accuse", version: "accuse",
-  defends: "defend", check_red: "defend", vote_intent: "intent",
+  accuses: "accuse", check_black: "accuse", suspects: "accuse", not_red: "accuse",
+  distrusts_sheriff: "accuse", black_between: "accuse",
+  defends: "defend", check_red: "defend", red_sure: "defend", red_lean: "defend",
+  trusts_sheriff: "defend", fits_version: "defend", vote_intent: "intent",
 });
 
+// В день 1 проверок ещё не было и голосования нет.
+const NOT_ON_DAY_ONE = Object.freeze(["check_red", "check_black", "vote_intent"]);
+
 const tagText = (tag, args) => tag.text
-  .replace("{seat}", args?.[0] ?? "…").replace("{list}", args?.length ? args.join(", ") : "…");
+  .replace("{seat}", args?.[0] ?? "…").replace("{list}", tag.args === "pair" ? `${args?.[0] ?? "…"} и ${args?.[1] ?? "…"}` : args?.length ? args.join(", ") : "…");
 
 const sameTag = (a, b) => a.day === b.day && a.speaker === b.speaker && a.tag === b.tag
   && (a.args ?? []).join() === (b.args ?? []).join();
@@ -36,15 +41,18 @@ export function board(ctx) {
   const pending = pendingTag(ctx);
   const chosen = ui.tag?.seats ?? [];
   const armed = ui.armed;
+  const farewell = farewellSeat(form, step.number);
   // цель тега — любое другое место, в том числе выбывшее
   const seats = Object.fromEntries(Object.entries(base.seats).map(([n, seat]) => {
     const number = Number(n);
-    const view = pending ? { ...seat, gone: false, blocked: number === armed, reason: "" } : seat;
+    const open = number === farewell ? { ...seat, gone: false, reason: "" } : seat;
+    const view = pending ? { ...seat, gone: false, blocked: number === armed, reason: "" } : open;
     return [n, { ...view, armed: number === armed, selected: chosen.includes(number) }];
   }));
   const target = (seat) => {
     if (pending.args === "seat") return commit(ctx, pending.id, [seat]);
     const next = chosen.includes(seat) ? chosen.filter((s) => s !== seat) : [...chosen, seat].sort((a, b) => a - b);
+    if (pending.args === "pair" && next.length === 2) return commit(ctx, pending.id, next);
     return setUi({ tag: { id: pending.id, seats: next } });
   };
   const done = pending?.args === "list" && chosen.length
@@ -62,9 +70,10 @@ export function board(ctx) {
 }
 
 function tiles(ctx) {
-  const { meta, ui, setUi } = ctx;
+  const { meta, ui, step, setUi } = ctx;
   const grid = el("div", "tile-grid");
-  for (const tag of meta.tags) {
+  const offered = meta.tags.filter((t) => step.number > 1 || !NOT_ON_DAY_ONE.includes(t.id));
+  for (const tag of offered) {
     const node = button(tagText(tag), () => (tag.args === "none"
       ? commit(ctx, tag.id, [])
       : setUi({ tag: ui.tag?.id === tag.id ? null : { id: tag.id, seats: [] } })), "chip-btn tile", `tag-${tag.id}`);
@@ -76,7 +85,7 @@ function tiles(ctx) {
 }
 
 function tagRows({ form, meta, step, setForm }) {
-  const alive = aliveAtDay(form, step.number);
+  const speakers = speakersAtDay(form, step.number);
   const entries = form.speechTags.map((entry, index) => ({ entry, index }))
     .filter(({ entry }) => entry.day === step.number)
     .sort((a, b) => a.entry.speaker - b.entry.speaker);
@@ -85,7 +94,7 @@ function tagRows({ form, meta, step, setForm }) {
     const text = known ? tagText(known, entry.args) : entry.tag;
     const line = el("div", "row-line");
     line.append(el("strong", "proto-mark", String(entry.speaker)), el("span", "proto-text", text));
-    if (!alive.includes(entry.speaker)) line.append(el("span", "notice-inline", FORM.speeches.out));
+    if (!speakers.includes(entry.speaker)) line.append(el("span", "notice-inline", FORM.speeches.out));
     line.append(iconButton(format(FORM.speeches.remove, { n: entry.speaker, text }),
       () => setForm((f) => ({ ...f, speechTags: removeAt(f.speechTags, index) })), `tag-del-${index}`));
     return line;

@@ -375,7 +375,7 @@ def _fixable_issues(data: dict) -> tuple[Issue, ...]:
         count = len(t.get("args") or [])
         if kind is None:
             issues.append(Issue("UNKNOWN_TAG", f"Неизвестный тег {t['tag']}"))
-        elif (kind == "none" and count) or (kind == "seat" and count != 1) or (kind == "list" and count < 1):
+        elif (kind == "none" and count) or (kind == "seat" and count != 1) or (kind == "pair" and count != 2) or (kind == "list" and count < 1):
             issues.append(Issue("TAG_ARGS", f"Тег {t['tag']}: неверное число аргументов ({count})"))
     last = 0
     for e in data["events"]:

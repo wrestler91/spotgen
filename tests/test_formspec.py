@@ -135,6 +135,20 @@ class DonFoundSheriff(unittest.TestCase):
         self.assertEqual(len(self.missing(3)), 1)
 
 
+class FarewellSpeech(unittest.TestCase):
+    """Убитый ночью говорит на следующий день; позже — уже нет."""
+
+    def codes(self, day):
+        form = day_form([LEADER], out=(2,), speechTags=[{"day": day, "speaker": 4, "tag": "vague"}])
+        return [e.code for e in formspec.check_form(form).errors]
+
+    def test_night_victim_speaks_next_day(self):
+        self.assertNotIn("SPEAKER_OUT", self.codes(2))
+
+    def test_no_speech_after_that(self):
+        self.assertIn("SPEAKER_OUT", self.codes(3))
+
+
 class HeroRole(unittest.TestCase):
     def test_roles_by_seat(self):
         form = form_of("sheriff")
@@ -338,8 +352,8 @@ class TableFacts(unittest.TestCase):
             ("hero out", {"heroSeat": 4}, ("heroSeat", "HERO_OUT")),
             ("fouls", {"fouls": {"3": 4}}, ("fouls", "FOULS_NOT_REMOVED")),
             ("best move size", {"nights": night(bestMove={"seats": [1, 2]})}, ("nights.1", "BEST_MOVE_SIZE")),
-            ("speaker out", {"speechTags": [{"day": 2, "speaker": 4, "tag": "vague"}]},
-             ("days.2.speeches", "SPEAKER_OUT")),
+            ("speaker out", {"speechTags": [{"day": 3, "speaker": 4, "tag": "vague"}]},
+             ("days.3.speeches", "SPEAKER_OUT")),
             ("schema in a day", {"days": [{**base["days"][0], "nominations": [{"by": 11, "target": 2}]}]},
              ("days.2.nominations", "FORM_SCHEMA")),
         ):

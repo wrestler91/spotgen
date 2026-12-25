@@ -1,7 +1,7 @@
 // Вкладка «Выставления»: сначала кто, потом кого. Одно выставление на игрока.
 import { commonBoard } from "../board/common.js";
 import { el, iconButton, removeAt, replaceAt } from "../dom.js";
-import { requiredDays, visibleDays } from "../model.js";
+import { nominees, requiredDays, visibleDays } from "../model.js";
 import { FORM, format } from "../strings.js";
 import { dayOf, updateDay } from "./day.js";
 import { fieldBox, protocolRow } from "./rows.js";
@@ -42,7 +42,10 @@ function notes(form, info) {
 }
 
 export function panel(container, { form, ui, step, setForm, setUi }) {
-  const nominations = dayOf(form, step.number)?.nominations ?? [];
+  const day = dayOf(form, step.number);
+  const nominations = day?.nominations ?? [];
+  const listed = nominations.length
+    ? [el("p", "nominee-list", format(FORM.day.nominees, { seats: nominees(day).join(", ") }))] : [];
   const info = visibleDays(form).find((d) => d.day === step.number);
   const required = requiredDays(form).includes(step.number) ? " *" : "";
   const rows = nominations.map((n, i) => {
@@ -60,5 +63,6 @@ export function panel(container, { form, ui, step, setForm, setUi }) {
   container.append(fieldBox(`days.${step.number}.nominations`,
     el("h3", "part-title", `${FORM.day.nominations}${required}`),
     ...notes(form, info),
+    ...listed,
     ...(rows.length ? rows : [el("p", "block-note", FORM.day.who)])));
 }

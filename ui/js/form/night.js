@@ -32,13 +32,10 @@ export function setAgreement(form, number, seat) {
   return { ...form, agreement: seat === undefined ? others : byNight([...others, { night: number, seat }]) };
 }
 
-// Кого носитель роли не может проверить этой ночью.
+// Кого носитель роли не может проверить этой ночью; выбывшие проверяются наравне с живыми.
 export function blockedForCheck(form, role, number) {
-  const alive = new Set(aliveAtNight(form, number));
   const earlier = new Set((form[`${role}Checks`] ?? []).filter((r) => r.night < number).map((r) => r.seat));
-  const night = nightOf(form, number);
-  const firstVictim = role === "don" && number === 1 && night?.outcome === "killed" ? night.seat : null;
-  return new Set(SEATS.filter((s) => s === form.trueRoles[role] || s === firstVictim || earlier.has(s) || !alive.has(s)));
+  return new Set(SEATS.filter((s) => s === form.trueRoles[role] || earlier.has(s)));
 }
 
 // Лучший ход один за игру.
@@ -91,6 +88,7 @@ function checkMode({ form, setForm, step }, role) {
       : none ? FORM.checks.none : format(FORM.checks.who, { role: ROLE_LABEL[role] }),
     selected: row?.seat ? [row.seat] : [],
     blocked: [...blockedForCheck(form, role, step.number)],
+    reachesGone: true,
     centre: [{ key: "no-check", label: FORM.checks.none, pressed: none,
       onClick: () => setForm((f) => setCheck(f, role, step.number, none ? undefined : null)) }],
     onSeat: (seat) => setForm((f) => setCheck(f, role, step.number, checkRowOf(f, role, step.number)?.seat === seat ? undefined : seat)),
@@ -149,12 +147,12 @@ export function board(ctx) {
   const base = commonBoard(ctx);
   const mode = activeMode(ctx);
   if (!mode) return { ...base, prompt: FORM.night.nothing };
-  const { prompt, selected = [], blocked = [], onSeat = null, centre = [], arrows = [] } = MODES[mode](ctx);
+  const { prompt, selected = [], blocked = [], onSeat = null, centre = [], arrows = [], reachesGone = false } = MODES[mode](ctx);
   const seats = Object.fromEntries(Object.entries(base.seats).map(([n, seat]) => {
     const number = Number(n);
     const chosen = selected.includes(number);
     const off = !chosen && blocked.includes(number);
-    return [n, { ...seat, selected: chosen, blocked: off, gone: seat.gone && !chosen, reason: seat.reason || (off ? FORM.night.unavailable : "") }];
+    return [n, { ...seat, selected: chosen, blocked: off, gone: seat.gone && !chosen && (off || !reachesGone), reason: seat.reason || (off ? FORM.night.unavailable : "") }];
   }));
   return { ...base, prompt, seats, onSeat, centre, arrows };
 }

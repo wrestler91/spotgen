@@ -61,6 +61,7 @@ body > .text-panel:not([hidden]) { flex: 1 1 0; min-height: 0; overflow: auto; w
   font-size: var(--text-lg);
   font-weight: 800;
 }
+.nominee-list { margin: var(--space-1) 0; font-family: var(--font-narrow); font-size: var(--text-lg); font-weight: 800; }
 .block-note { margin: var(--space-1) 0 var(--space-2); color: var(--ink-soft); font-size: var(--text-sm); }
 .req { color: var(--ink-soft); font-weight: 700; }
 .is-missing { border-color: var(--danger); background: color-mix(in oklch, var(--danger) 10%, var(--paper)); }

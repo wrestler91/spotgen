@@ -4,8 +4,8 @@ from __future__ import annotations
 from .timeline import leaders, living, speaking_order, spoken_today, vote_facts
 from .world import World, hero_hidden_knowledge, seats_of
 
-PEACEFUL_TAGS = ("defends", "check_red")
-ATTACK_TAGS = ("accuses", "check_black", "version", "vote_intent")
+PEACEFUL_TAGS = ("defends", "check_red", "red_sure", "red_lean")
+ATTACK_TAGS = ("accuses", "check_black", "suspects", "not_red", "distrusts_sheriff", "vote_intent")
 
 
 def _moment(world: World) -> dict:

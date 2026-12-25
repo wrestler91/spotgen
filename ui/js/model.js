@@ -152,6 +152,17 @@ export function aliveAtDay(form, day) {
   return SEATS.filter((s) => !gone.has(s));
 }
 
+// Убитый ночью днём говорит прощальную речь: без выставлений и голоса.
+export function farewellSeat(form, day) {
+  return (form.nights ?? []).find((n) => n.outcome === "killed" && n.night === day - 1)?.seat ?? null;
+}
+
+export function speakersAtDay(form, day) {
+  const alive = aliveAtDay(form, day);
+  const farewell = farewellSeat(form, day);
+  return SEATS.filter((s) => alive.includes(s) || s === farewell);
+}
+
 export function aliveAtNight(form, night) {
   const gone = new Set(liftedSeats(form));
   for (const n of form.nights ?? []) {
@@ -242,7 +253,7 @@ function dayIssues(form) {
     if (gap) issues.push(gap);
   }
   for (const tag of form.speechTags ?? []) {
-    if (!aliveAtDay(form, tag.day).includes(tag.speaker)) issues.push({ field: `days.${tag.day}.speeches` });
+    if (!speakersAtDay(form, tag.day).includes(tag.speaker)) issues.push({ field: `days.${tag.day}.speeches` });
   }
   return issues;
 }

@@ -19,6 +19,12 @@ def alive_in_log(log, day: int) -> tuple[int, ...]:
     return tuple(n for n in ALL_SEATS if n not in gone)
 
 
+def speakers_in_log(log, day: int) -> tuple[int, ...]:
+    """Кто может говорить днём `day`: живые и убитый прошлой ночью (прощальная речь)."""
+    farewell = {e["seat"] for e in log if e["type"] == "killed" and e["night"] == day - 1}
+    return tuple(sorted(farewell | set(alive_in_log(log, day))))
+
+
 def alive_at_day(world: World, day: int) -> tuple[int, ...]:
     return alive_in_log(world.public_log, day)
 
@@ -147,7 +153,9 @@ def legal_targets(world: World) -> tuple[int, ...]:
     kind = (world.question or {}).get("type")
     if kind == "vote":
         return vote_candidates(world)
-    if kind in ("nominate", "shoot", "check"):
-        hero = world.hero["seat"]
+    hero = world.hero["seat"]
+    if kind == "check":  # ночью проверяют и выбывших
+        return tuple(n for n in ALL_SEATS if n != hero)
+    if kind in ("nominate", "shoot"):
         return tuple(n for n in living(world) if n != hero)
     return ()

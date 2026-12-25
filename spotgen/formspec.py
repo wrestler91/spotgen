@@ -12,7 +12,7 @@ from .day_votes import day_findings
 from .errors import Issue, SpotgenError
 from .normalizer import derive_seats
 from .preflight import SUPPORT, preflight
-from .timeline import alive_in_log, votes_needed
+from .timeline import alive_in_log, speakers_in_log, votes_needed
 from .world import parse_world
 
 SEAT = {"type": "integer", "minimum": 1, "maximum": 10}
@@ -522,7 +522,7 @@ def _table_errors(form: dict) -> list[FieldIssue]:
         alive = set(alive_in_log(log, number))
         errors += _nomination_errors(number, day, alive) + _removal_errors(number, day, alive)
     for tag in form.get("speechTags") or ():
-        if tag["speaker"] not in alive_in_log(log, tag["day"]):
+        if tag["speaker"] not in speakers_in_log(log, tag["day"]):
             errors.append(_issue(
                 f"days.{tag['day']}.speeches", "SPEAKER_OUT",
                 f"День {tag['day']}: говорит выбывший {tag['speaker']}",

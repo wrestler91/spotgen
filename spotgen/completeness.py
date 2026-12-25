@@ -143,7 +143,6 @@ def _check_list(world: World, role: str, checks: tuple | None) -> list[Issue]:
     holders = seats_of(world, role)
     seen: set[int] = set()
     last = world.phase["number"] - 1
-    killed_n1 = next((e["seat"] for e in world.public_log if e["type"] == "killed" and e["night"] == 1), None)
     for c in checks or ():
         seat = c["seat"]
         if seat is None:
@@ -156,8 +155,6 @@ def _check_list(world: World, role: str, checks: tuple | None) -> list[Issue]:
         seen.add(seat)
         if c["night"] > last:
             issues.append(Issue("WORLD_INCONSISTENT", f"{label} — проверка ночи, которой ещё не было"))
-        if role == "don" and c["night"] == 1 and seat == killed_n1:
-            issues.append(Issue("WORLD_INCONSISTENT", f"{label} — дон не проверяет убитого в ночь 1 (правило 4.6.9)"))
         actual = role_at(world, seat)
         black = actual in ("mafia", "don")
         wrong = {

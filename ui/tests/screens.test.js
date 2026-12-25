@@ -65,7 +65,7 @@ test("a peaceful hero gets no night moment", (t) => {
   assert.ok(find(sheriff.panel(), "decision-period-night"));
 });
 
-test("checks block the holder, earlier targets and, for the don, the first victim", () => {
+test("checks block the holder and earlier targets, not the night victim", () => {
   const form = decisionNight(sheriffForm(), 3);
   const { sheriff, don } = form.trueRoles;
   const victim = form.nights[0].seat;
@@ -73,7 +73,7 @@ test("checks block the holder, earlier targets and, for the don, the first victi
   assert.ok(night.blockedForCheck(form, "sheriff", 2).has(sheriff));
   assert.ok(night.blockedForCheck(form, "sheriff", 2).has(first));
   assert.ok(!night.blockedForCheck(form, "sheriff", 1).has(victim));
-  assert.ok(night.blockedForCheck(form, "don", 1).has(victim));
+  assert.ok(!night.blockedForCheck(form, "don", 1).has(victim));
   assert.ok(night.blockedForCheck(form, "don", 1).has(don));
 });
 
@@ -188,7 +188,8 @@ test("tag arguments: none at once, one seat, a list of four, a day-1 tag", (t) =
 
 test("a tag of an out player is reported, not deleted", (t) => {
   installDom(t);
-  const form = { ...dayForm([]), speechTags: [{ day: 2, speaker: 4, tag: "vague" }] };
+  // 1-й поднят в день 1: в день 2 его за столом нет
+  const form = { ...dayForm([]), split: { partner: 6, decidedBy: 1, lifted: true }, speechTags: [{ day: 2, speaker: 1, tag: "vague" }] };
   const root = harness(speeches, "day-2", form).panel();
   assert.ok(texts(root).includes("игрок выбыл"));
   assert.equal(form.speechTags.length, 1);
@@ -310,4 +311,57 @@ test("nomination, vote and night kill name their links", () => {
   const form = dayForm([]);
   const shot = harness(night, "night-1", form, { mode: "kill" }).board().arrows;
   assert.deepEqual(shot, [{ from: form.trueRoles.don, to: 4, kind: "kill", strong: true }]);
+});
+
+test("any seat that left the game can still be checked", (t) => {
+  installDom(t);
+  const form = decisionNight(sheriffForm(), 3);
+  const victim = form.nights[0].seat;
+  const cleared = { ...form, sheriffChecks: form.sheriffChecks.filter((r) => r.night !== 2) };
+  const view = harness(night, "night-2", cleared, { mode: "sheriff" });
+  assert.equal(view.board().seats[victim].gone, false);
+  assert.equal(view.board().seats[victim].blocked, false);
+});
+
+test("the night victim speaks the next day but neither nominates nor is reported", (t) => {
+  installDom(t);
+  const form = { ...dayForm([]), speechTags: [{ day: 2, speaker: 4, tag: "vague" }] };
+  const speech = harness(speeches, "day-2", form);
+  assert.equal(speech.board().seats[4].gone, false);
+  assert.ok(!texts(speech.panel()).includes("игрок выбыл"));
+  assert.equal(harness(nominations, "day-2", form).board().seats[4].gone, true);
+});
+
+test("two seats close a pair tag", (t) => {
+  installDom(t);
+  const meta = { ...META, tags: [...META.tags, { id: "black_between", args: "pair", text: "Между {list}" }] };
+  META_OVERRIDE.current = meta;
+  t.after(() => { META_OVERRIDE.current = META; });
+  const view = harness(speeches, "day-1", { ...dayForm([]), speechTags: [] });
+  view.click(3);
+  find(view.panel(), "tag-black_between").fire("click");
+  view.click(8);
+  view.click(5);
+  assert.deepEqual(view.state.form.speechTags, [{ day: 1, speaker: 3, tag: "black_between", args: [5, 8] }]);
+  assert.ok(texts(view.panel()).includes("Между 5 и 8"));
+});
+
+test("nominated seats are listed above the nominations", (t) => {
+  installDom(t);
+  const form = dayForm([]);
+  const day = { ...form.days[0], nominations: [{ by: 1, target: 9 }, { by: 2, target: 3 }] };
+  const root = harness(nominations, "day-2", { ...form, days: [day] }).panel();
+  assert.ok(texts(root).includes("Выставлены: 9, 3"));
+});
+
+test("day 1 offers no check or vote-intent tags", (t) => {
+  installDom(t);
+  const extra = ["check_red", "check_black", "vote_intent"].map((id) => ({ id, args: "seat", text: `${id} {seat}` }));
+  META_OVERRIDE.current = { ...META, tags: [...META.tags.filter((tag) => !extra.some((e) => e.id === tag.id)), ...extra] };
+  t.after(() => { META_OVERRIDE.current = META; });
+  const form = { ...dayForm([]), speechTags: [] };
+  for (const { id } of extra) {
+    assert.equal(find(harness(speeches, "day-1", form).panel(), `tag-${id}`), null);
+    assert.ok(find(harness(speeches, "day-2", form).panel(), `tag-${id}`));
+  }
 });
